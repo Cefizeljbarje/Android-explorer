@@ -10,3 +10,5 @@ build/
 *.keystore
 *.jks
 /dist
+!/app/debug.keystore
+keystore.properties

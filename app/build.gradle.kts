@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -16,8 +18,38 @@ android {
         versionName = "1.0"
     }
 
+    // Ključ za razvojne gradnje je v repozitoriju, da je SHA-1 odtis vedno enak
+    // (potrebno za Google Drive OAuth). Ključ za izdajo je zaseben: keystore.properties ali spremenljivke okolja.
+    val releaseProps = Properties().apply {
+        val f = rootProject.file("keystore.properties")
+        if (f.exists()) f.inputStream().use { load(it) }
+    }
+    fun releaseValue(key: String, env: String): String? = releaseProps.getProperty(key) ?: System.getenv(env)
+
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+        val storePath = releaseValue("storeFile", "RELEASE_STORE_FILE")
+        if (storePath != null) {
+            create("release") {
+                storeFile = rootProject.file(storePath)
+                storePassword = releaseValue("storePassword", "RELEASE_STORE_PASSWORD")
+                keyAlias = releaseValue("keyAlias", "RELEASE_KEY_ALIAS")
+                keyPassword = releaseValue("keyPassword", "RELEASE_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
+            signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }

@@ -74,3 +74,29 @@ fs/        FileSource vmesnik in viri: LocalSource, DriveSource, FtpSource, Sftp
 data/      nastavitve, strežniške povezave (šifrirano), zaznamki
 ui/        MainViewModel, zasloni (domov, brskalnik, urejevalnik, slike, koš, analiza, nastavitve)
 ```
+
+## Podpisovanje
+
+- **Razvojne gradnje (debug)** so podpisane s ključem `app/debug.keystore`, ki je v repozitoriju, zato je
+  SHA-1 odtis vedno enak, ne glede na to, kje se aplikacija zgradi:
+
+  ```
+  SHA-1:   6D:D1:6B:86:43:03:D5:A0:A5:DF:CA:B0:75:F7:E7:A1:AC:35:B1:87
+  SHA-256: 59:54:3A:6D:07:FD:F9:A5:30:11:11:33:C3:B0:3E:92:30:2E:DD:19:A2:3A:BC:3A:89:BF:77:89:05:3B:E5:E4
+  ```
+
+  Ta odtis vpišite v OAuth odjemalca (Android) za Google Drive. Ključ je javen in namenjen samo razvoju.
+
+- **Izdaja (release)** se podpiše z vašim zasebnim ključem, ki ga **ne dodajajte v repozitorij**.
+  V korenu projekta ustvarite `keystore.properties` (je v `.gitignore`):
+
+  ```properties
+  storeFile=release.jks
+  storePassword=...
+  keyAlias=...
+  keyPassword=...
+  ```
+
+  ali nastavite spremenljivke okolja `RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`,
+  `RELEASE_KEY_PASSWORD`. Nato `./gradlew assembleRelease`. SHA-1 tega ključa dodajte v Cloud Console kot
+  dodatnega OAuth odjemalca.
