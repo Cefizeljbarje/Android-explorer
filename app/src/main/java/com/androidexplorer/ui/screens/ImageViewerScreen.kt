@@ -81,6 +81,7 @@ fun ImageViewerScreen(vm: MainViewModel, files: List<VFile>, start: Int) {
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun ZoomableImage(vm: MainViewModel, f: VFile, onTap: () -> Unit) {
     val model by produceState<Any?>(null, f.key) {

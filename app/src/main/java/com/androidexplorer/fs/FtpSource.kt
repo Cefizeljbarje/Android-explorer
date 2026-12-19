@@ -36,7 +36,7 @@ class FtpSource(private val cfg: ServerConfig) : FileSource {
         c.connectTimeout = 15_000
         c.setDefaultTimeout(30_000)
         c.setDataTimeout(Duration.ofSeconds(60))
-        c.controlKeepAliveTimeout = Duration.ofSeconds(60)
+        c.setControlKeepAliveTimeout(Duration.ofSeconds(60))
         c.connect(cfg.host, cfg.port)
         if (!FTPReply.isPositiveCompletion(c.replyCode)) {
             c.disconnect()
