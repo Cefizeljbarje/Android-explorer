@@ -54,6 +54,7 @@ import com.androidexplorer.ui.Overlay
 import com.androidexplorer.ui.PropertiesDialog
 import com.androidexplorer.ui.TaskCard
 import com.androidexplorer.ui.UiEvent
+import com.androidexplorer.ui.UpdateDialog
 import com.androidexplorer.ui.screens.BrowserScreen
 import com.androidexplorer.ui.screens.DualScreen
 import com.androidexplorer.ui.screens.EditorScreen
@@ -132,6 +133,8 @@ class MainActivity : ComponentActivity() {
         val busy by vm.busy.collectAsState()
         val props by vm.props.collectAsState()
         val tasks by vm.tasks.tasks.collectAsState()
+        val update by vm.update.collectAsState()
+        val updateDialog by vm.updateDialog.collectAsState()
         var archive by remember { mutableStateOf<VFile?>(null) }
         val lifecycle = LocalLifecycleOwner.current
 
@@ -144,6 +147,7 @@ class MainActivity : ComponentActivity() {
                         is UiEvent.Share -> FileOpener.share(this@MainActivity, e.files)
                         is UiEvent.LaunchAuth -> authLauncher.launch(IntentSenderRequest.Builder(e.intent.intentSender).build())
                         is UiEvent.AskArchive -> archive = e.file
+                        is UiEvent.StartIntent -> runCatching { startActivity(e.intent) }
                     }
                 }
             }
@@ -175,6 +179,7 @@ class MainActivity : ComponentActivity() {
         }
 
         busy?.let { BusyDialog(it, vm::cancelBusy) }
+        if (updateDialog) UpdateDialog(update, vm.updater.currentName, vm::downloadUpdate, vm::installUpdate, vm::dismissUpdate)
         props?.let { p -> PropertiesDialog(p, vm.sourceName(p.file.source), vm::computeChecksums, vm::closeProperties) }
         archive?.let { f ->
             val entries = remember(f.key) { vm.archiveEntries(f) }

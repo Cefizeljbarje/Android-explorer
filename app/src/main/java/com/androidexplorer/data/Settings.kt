@@ -20,6 +20,7 @@ data class AppSettings(
     val dynamicColor: Boolean = true,
     val showThumbnails: Boolean = true,
     val dualPane: Boolean = false,
+    val autoUpdate: Boolean = true,
 )
 
 class SettingsStore(context: Context) {
@@ -40,6 +41,7 @@ class SettingsStore(context: Context) {
         dynamicColor = prefs.getBoolean("dynamic", true),
         showThumbnails = prefs.getBoolean("thumbs", true),
         dualPane = prefs.getBoolean("dual", false),
+        autoUpdate = prefs.getBoolean("autoUpdate", true),
     )
 
     fun update(f: (AppSettings) -> AppSettings) {
@@ -49,7 +51,7 @@ class SettingsStore(context: Context) {
             .putString("sortBy", s.sortBy.name).putBoolean("asc", s.ascending).putBoolean("foldersFirst", s.foldersFirst)
             .putBoolean("hidden", s.showHidden).putBoolean("grid", s.grid).putBoolean("trash", s.useTrash)
             .putBoolean("confirmDelete", s.confirmDelete).putString("theme", s.theme.name)
-            .putBoolean("dynamic", s.dynamicColor).putBoolean("thumbs", s.showThumbnails).putBoolean("dual", s.dualPane)
+            .putBoolean("dynamic", s.dynamicColor).putBoolean("thumbs", s.showThumbnails).putBoolean("dual", s.dualPane).putBoolean("autoUpdate", s.autoUpdate)
             .apply()
     }
 }

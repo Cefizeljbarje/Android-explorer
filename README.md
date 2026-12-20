@@ -100,3 +100,15 @@ ui/        MainViewModel, zasloni (domov, brskalnik, urejevalnik, slike, koš, a
   ali nastavite spremenljivke okolja `RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`,
   `RELEASE_KEY_PASSWORD`. Nato `./gradlew assembleRelease`. SHA-1 tega ključa dodajte v Cloud Console kot
   dodatnega OAuth odjemalca.
+
+## Samodejne posodobitve
+
+- Ob vsakem pushu na `main` GitHub Actions zgradi APK (različica `1.0.N`, kjer je N zaporedna številka
+  gradnje + 100) in ga objavi kot izdajo `build-N` v GitHub Releases.
+- Aplikacija ob zagonu (največ na 12 ur, izklopljivo v Nastavitvah) preveri zadnjo izdajo prek
+  `api.github.com/repos/<repo>/releases/latest`. Če je novejša, ponudi prenos in odpre sistemsko namestitev.
+  Ročno: Nastavitve → Posodobitve → Preveri zdaj.
+- Vsi APK-ji so podpisani z istim ključem (`app/debug.keystore`), zato se nova različica namesti čez staro.
+- **Repozitorij mora biti javen** (ali izdaje objavljene v javnem repozitoriju), sicer aplikacija brez
+  prijave do izdaj ne more dostopati. Repozitorij za posodobitve je nastavljen v `app/build.gradle.kts`
+  (`UPDATE_REPO`).

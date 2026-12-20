@@ -248,3 +248,45 @@ fun CheckRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
         Text(label)
     }
 }
+
+@Composable
+fun UpdateDialog(state: UpdateState, current: String, onDownload: () -> Unit, onInstall: () -> Unit, onDismiss: (skip: Boolean) -> Unit) {
+    val info = when (state) {
+        is UpdateState.Available -> state.info
+        is UpdateState.Downloading -> state.info
+        is UpdateState.Ready -> state.info
+        else -> return
+    }
+    AlertDialog(
+        onDismissRequest = { if (state !is UpdateState.Downloading) onDismiss(false) },
+        title = { Text("Nova različica ${info.versionName}") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("Nameščena: $current" + (if (info.size > 0) "\nVelikost: ${formatSize(info.size)}" else ""),
+                    style = MaterialTheme.typography.bodySmall)
+                if (info.notes.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(info.notes.take(1500), style = MaterialTheme.typography.bodyMedium)
+                }
+                if (state is UpdateState.Downloading) {
+                    Spacer(Modifier.height(12.dp))
+                    LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth())
+                    Text("Prenašam … ${(state.progress * 100).toInt()} %", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            when (state) {
+                is UpdateState.Available -> TextButton(onClick = onDownload) { Text("Posodobi") }
+                is UpdateState.Ready -> TextButton(onClick = onInstall) { Text("Namesti") }
+                else -> {}
+            }
+        },
+        dismissButton = {
+            Row {
+                if (state is UpdateState.Available) TextButton(onClick = { onDismiss(true) }) { Text("Preskoči") }
+                TextButton(onClick = { onDismiss(false) }) { Text(if (state is UpdateState.Downloading) "Prekliči" else "Kasneje") }
+            }
+        },
+    )
+}

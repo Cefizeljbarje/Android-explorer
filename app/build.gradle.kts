@@ -14,8 +14,12 @@ android {
         applicationId = "com.androidexplorer"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        // Številko različice nastavi CI (-PversionCode=N), lokalno je 1.
+        val ciVersion = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
+        versionCode = ciVersion
+        versionName = "1.0.$ciVersion"
+        // Repozitorij, iz katerega aplikacija prenaša posodobitve (GitHub Releases).
+        buildConfigField("String", "UPDATE_REPO", "\"Cefizeljbarje/Android-explorer\"")
     }
 
     // Ključ za razvojne gradnje je v repozitoriju, da je SHA-1 odtis vedno enak
@@ -63,6 +67,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     testOptions {
         unitTests.isIncludeAndroidResources = true

@@ -28,6 +28,8 @@ import com.androidexplorer.fs.TrashEntry
 import com.androidexplorer.fs.VFile
 import com.androidexplorer.fs.copyStream
 import com.androidexplorer.fs.totalSize
+import com.androidexplorer.util.UpdateInfo
+import com.androidexplorer.util.UpdateManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -81,12 +83,23 @@ data class PropInfo(
 
 data class DriveState(val connected: Boolean, val email: String?, val quota: StorageInfo? = null)
 
+sealed interface UpdateState {
+    data object Idle : UpdateState
+    data object Checking : UpdateState
+    data object UpToDate : UpdateState
+    data class Available(val info: UpdateInfo) : UpdateState
+    data class Downloading(val info: UpdateInfo, val progress: Float) : UpdateState
+    data class Ready(val info: UpdateInfo, val file: File) : UpdateState
+    data class Error(val message: String) : UpdateState
+}
+
 sealed interface UiEvent {
     data class Toast(val message: String) : UiEvent
     data class OpenFile(val file: File, val mime: String?, val chooser: Boolean = false) : UiEvent
     data class Share(val files: List<File>) : UiEvent
     data class LaunchAuth(val intent: PendingIntent) : UiEvent
     data class AskArchive(val file: VFile) : UiEvent
+    data class StartIntent(val intent: Intent) : UiEvent
 }
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -129,6 +142,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _drive = MutableStateFlow(DriveState(driveAuth.connected, driveAuth.accountEmail))
     val drive: StateFlow<DriveState> = _drive.asStateFlow()
 
+    val updater = UpdateManager(app)
+    private val _update = MutableStateFlow<UpdateState>(UpdateState.Idle)
+    val update: StateFlow<UpdateState> = _update.asStateFlow()
+    /** Ali naj se pokaže pogovorno okno za posodobitev. */
+    private val _updateDialog = MutableStateFlow(false)
+    val updateDialog: StateFlow<Boolean> = _updateDialog.asStateFlow()
+    private var updateJob: Job? = null
+
     private val _trash = MutableStateFlow<List<TrashEntry>>(emptyList())
     val trash: StateFlow<List<TrashEntry>> = _trash.asStateFlow()
 
@@ -143,6 +164,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         refreshHome()
+        if (settings.value.autoUpdate && updater.shouldAutoCheck()) checkUpdates(manual = false)
     }
 
     private fun toast(msg: String) { _events.tryEmit(UiEvent.Toast(msg)) }
@@ -575,6 +597,69 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun disconnectDrive() {
         driveAuth.disconnect()
         refreshHome()
+    }
+
+    // ------------------------------------------------------------- posodobitve
+
+    fun checkUpdates(manual: Boolean = true) {
+        if (_update.value is UpdateState.Checking || _update.value is UpdateState.Downloading) return
+        updateJob = viewModelScope.launch {
+            _update.value = UpdateState.Checking
+            _update.value = try {
+                val info = updater.check()
+                when {
+                    info == null -> UpdateState.UpToDate
+                    else -> {
+                        if (manual || info.versionCode != updater.skippedVersion) _updateDialog.value = true
+                        UpdateState.Available(info)
+                    }
+                }
+            } catch (e: Throwable) {
+                UpdateState.Error(e.message ?: "Napaka pri preverjanju")
+            }
+            if (manual && _update.value is UpdateState.UpToDate) toast("Nameščena je zadnja različica")
+            if (manual && _update.value is UpdateState.Error) toast("Preverjanje ni uspelo: ${(_update.value as UpdateState.Error).message}")
+        }
+    }
+
+    fun downloadUpdate() {
+        val info = when (val u = _update.value) {
+            is UpdateState.Available -> u.info
+            is UpdateState.Error -> return
+            else -> return
+        }
+        updateJob = viewModelScope.launch {
+            try {
+                _update.value = UpdateState.Downloading(info, 0f)
+                val file = updater.download(info) { p -> _update.value = UpdateState.Downloading(info, p) }
+                _update.value = UpdateState.Ready(info, file)
+                installUpdate()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _update.value = UpdateState.Available(info)
+                throw e
+            } catch (e: Throwable) {
+                _update.value = UpdateState.Available(info)
+                toast("Prenos posodobitve ni uspel: ${e.message}")
+            }
+        }
+    }
+
+    fun installUpdate() {
+        val u = _update.value as? UpdateState.Ready ?: return
+        if (!updater.canInstall()) {
+            toast("Dovolite nameščanje aplikacij za Raziskovalec in se vrnite")
+            _events.tryEmit(UiEvent.StartIntent(updater.installPermissionIntent()))
+            return
+        }
+        runCatching { updater.install(u.file) }.onFailure { toast("Namestitve ni mogoče začeti: ${it.message}") }
+    }
+
+    fun showUpdateDialog() { _updateDialog.value = true }
+
+    fun dismissUpdate(skip: Boolean) {
+        if (_update.value is UpdateState.Downloading) { updateJob?.cancel() }
+        if (skip) (_update.value as? UpdateState.Available)?.let { updater.skippedVersion = it.info.versionCode }
+        _updateDialog.value = false
     }
 
     fun sourceName(id: String): String = runCatching { registry.get(id).displayName }.getOrDefault(id)

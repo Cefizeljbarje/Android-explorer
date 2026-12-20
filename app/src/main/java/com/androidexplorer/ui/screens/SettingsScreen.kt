@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import com.androidexplorer.data.ThemeMode
 import com.androidexplorer.ui.MainViewModel
 import com.androidexplorer.ui.SwitchRow
+import com.androidexplorer.ui.UpdateState
 import com.androidexplorer.util.formatSize
 import java.io.File
 
@@ -71,8 +72,31 @@ fun SettingsScreen(vm: MainViewModel) {
                 TextButton(onClick = { cache.deleteRecursively(); vm.closeOverlay() }) { Text("Počisti") }
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            Header("Posodobitve")
+            val update by vm.update.collectAsState()
+            Text("Nameščena različica: ${vm.updater.currentName}", style = MaterialTheme.typography.bodyMedium)
+            SwitchRow("Samodejno preverjaj posodobitve", s.autoUpdate, "Ob zagonu, največ dvakrat na dan") { v -> upd { it.copy(autoUpdate = v) } }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text(
+                    when (val u = update) {
+                        UpdateState.Idle -> ""
+                        UpdateState.Checking -> "Preverjam …"
+                        UpdateState.UpToDate -> "Imate zadnjo različico."
+                        is UpdateState.Available -> "Na voljo je ${u.info.versionName}."
+                        is UpdateState.Downloading -> "Prenašam ${(u.progress * 100).toInt()} % …"
+                        is UpdateState.Ready -> "Prenesena ${u.info.versionName}."
+                        is UpdateState.Error -> "Napaka: ${u.message}"
+                    },
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f),
+                )
+                when (update) {
+                    is UpdateState.Available, is UpdateState.Ready -> TextButton(onClick = vm::showUpdateDialog) { Text("Posodobi") }
+                    else -> TextButton(onClick = { vm.checkUpdates(manual = true) }, enabled = update !is UpdateState.Checking) { Text("Preveri zdaj") }
+                }
+            }
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
             Header("O aplikaciji")
-            Text("Raziskovalec 1.0 — upravitelj datotek z dostopom do Google Drive, FTP, FTPS in SFTP.",
+            Text("Raziskovalec ${vm.updater.currentName} — upravitelj datotek z dostopom do Google Drive, FTP, FTPS in SFTP.",
                 style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 24.dp))
         }
     }
