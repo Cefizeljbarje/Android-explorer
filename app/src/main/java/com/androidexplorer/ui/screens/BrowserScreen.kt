@@ -36,8 +36,9 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.filled.VerticalSplit
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -118,7 +119,7 @@ import com.androidexplorer.util.formatDate
 import com.androidexplorer.util.formatSize
 import java.io.File
 
-private sealed interface BDialog {
+internal sealed interface BDialog {
     data object NewFolder : BDialog
     data object NewFile : BDialog
     data object Sort : BDialog
@@ -195,9 +196,11 @@ fun BrowserScreen(vm: MainViewModel, taskPanel: @Composable () -> Unit) {
                         },
                         actions = {
                             IconButton(onClick = vm::startSearch) { Icon(Icons.Filled.Search, "Iskanje") }
-                            IconButton(onClick = { vm.settingsStore.update { it.copy(grid = !it.grid) } }) {
-                                Icon(if (settings.grid) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.GridView, "Pogled")
+                            IconButton(onClick = vm::toggleBookmark) {
+                                Icon(if (s.bookmarked) Icons.Filled.Star else Icons.Filled.StarBorder,
+                                    if (s.bookmarked) "Odstrani iz priljubljenih" else "Dodaj med priljubljene")
                             }
+                            IconButton(onClick = vm::toggleDual) { Icon(Icons.Filled.VerticalSplit, "Razdeljen pogled") }
                             Box {
                                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Več") }
                                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -208,8 +211,10 @@ fun BrowserScreen(vm: MainViewModel, taskPanel: @Composable () -> Unit) {
                                     }
                                     MenuItem("Razvrsti in prikaz", Icons.Filled.Sort) { menu = false; dialog = BDialog.Sort }
                                     MenuItem("Izberi vse", Icons.Filled.SelectAll) { menu = false; vm.selectAll() }
-                                    MenuItem(if (s.bookmarked) "Odstrani zaznamek" else "Dodaj zaznamek",
-                                        if (s.bookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder) { menu = false; vm.toggleBookmark() }
+                                    MenuItem(if (settings.grid) "Pogled: seznam" else "Pogled: mreža",
+                                        if (settings.grid) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.GridView) {
+                                        menu = false; vm.settingsStore.update { it.copy(grid = !it.grid) }
+                                    }
                                     MenuItem("Mapa višje", Icons.Filled.ArrowUpward) { menu = false; vm.goUp() }
                                     MenuItem("Osveži", Icons.Filled.Refresh) { menu = false; vm.refresh() }
                                     MenuItem("Domov", Icons.Filled.Home) { menu = false; vm.goHome() }
@@ -251,9 +256,9 @@ fun BrowserScreen(vm: MainViewModel, taskPanel: @Composable () -> Unit) {
             when {
                 s.error != null && s.files.isEmpty() -> ErrorState(s.error!!, s.authRequired, onRetry = { vm.refresh() }, onAuth = vm::connectDrive)
                 !s.loading && !s.searching && s.files.isEmpty() -> EmptyState(if (s.searchQuery != null) "Ni zadetkov" else "Mapa je prazna")
-                settings.grid -> FileGrid(s.files, s.selection, settings, onClick = vm::onClick, onLong = vm::toggleSelect)
+                settings.grid -> FileGrid(s.files, s.selection, settings, onClick = { vm.onClick(it) }, onLong = { vm.onLongClick(it) })
                 else -> FileList(s.files, s.selection, settings, showParent = s.searchQuery != null || s.location?.sourceId == "category",
-                    onClick = vm::onClick, onLong = vm::toggleSelect,
+                    onClick = { vm.onClick(it) }, onLong = { vm.onLongClick(it) },
                     menu = { f, close ->
                         ItemMenu(f, s.readOnly, close, vm,
                             onRename = { dialog = BDialog.Rename(f) },
@@ -264,12 +269,19 @@ fun BrowserScreen(vm: MainViewModel, taskPanel: @Composable () -> Unit) {
         }
     }
 
+    BrowserDialogs(vm, settings, dialog) { dialog = it }
+}
+
+
+/** Pogovorna okna brskalnika (skupna za enojni in razdeljeni pogled). */
+@Composable
+internal fun BrowserDialogs(vm: MainViewModel, settings: AppSettings, dialog: BDialog?, setDialog: (BDialog?) -> Unit) {
     when (val d = dialog) {
-        BDialog.NewFolder -> NameDialog("Nova mapa", confirm = "Ustvari", onDismiss = { dialog = null }) { vm.mkdir(it); dialog = null }
-        BDialog.NewFile -> NameDialog("Nova datoteka", "novo.txt", "Ustvari", selectBaseName = true, onDismiss = { dialog = null }) { vm.newFile(it); dialog = null }
-        BDialog.Sort -> SortDialog(settings, onDismiss = { dialog = null }) { vm.settingsStore.update(it) }
-        is BDialog.Rename -> NameDialog("Preimenuj", d.f.name, "Preimenuj", selectBaseName = !d.f.isDirectory, onDismiss = { dialog = null }) {
-            if (it != d.f.name) vm.rename(d.f, it); dialog = null
+        BDialog.NewFolder -> NameDialog("Nova mapa", confirm = "Ustvari", onDismiss = { setDialog(null) }) { vm.mkdir(it); setDialog(null) }
+        BDialog.NewFile -> NameDialog("Nova datoteka", "novo.txt", "Ustvari", selectBaseName = true, onDismiss = { setDialog(null) }) { vm.newFile(it); setDialog(null) }
+        BDialog.Sort -> SortDialog(settings, onDismiss = { setDialog(null) }) { vm.settingsStore.update(it) }
+        is BDialog.Rename -> NameDialog("Preimenuj", d.f.name, "Preimenuj", selectBaseName = !d.f.isDirectory, onDismiss = { setDialog(null) }) {
+            if (it != d.f.name) vm.rename(d.f, it); setDialog(null)
         }
         is BDialog.Delete -> ConfirmDialog(
             "Izbriši",
@@ -280,21 +292,21 @@ fun BrowserScreen(vm: MainViewModel, taskPanel: @Composable () -> Unit) {
                     d.items.any { it.source != LocalSource.ID } -> "\nBrisanje na strežniku je trajno!"
                     else -> "\nBrisanje je trajno!"
                 },
-            onDismiss = { dialog = null },
-        ) { vm.delete(d.items); dialog = null }
+            onDismiss = { setDialog(null) },
+        ) { vm.delete(d.items); setDialog(null) }
         is BDialog.Compress -> NameDialog("Stisni v ZIP", (if (d.items.size == 1) d.items[0].name.substringBeforeLast('.') else "arhiv") + ".zip",
-            "Stisni", selectBaseName = true, onDismiss = { dialog = null }) { vm.compress(d.items, it); dialog = null }
+            "Stisni", selectBaseName = true, onDismiss = { setDialog(null) }) { vm.compress(d.items, it); setDialog(null) }
         null -> {}
     }
 }
 
 @Composable
-private fun MenuItem(text: String, icon: ImageVector, onClick: () -> Unit) {
+internal fun MenuItem(text: String, icon: ImageVector, onClick: () -> Unit) {
     DropdownMenuItem(text = { Text(text) }, leadingIcon = { Icon(icon, null) }, onClick = onClick)
 }
 
 @Composable
-private fun ItemMenu(
+internal fun ItemMenu(
     f: VFile, readOnly: Boolean, close: () -> Unit, vm: MainViewModel,
     onRename: () -> Unit, onDelete: () -> Unit, onCompress: () -> Unit,
 ) {
@@ -319,7 +331,7 @@ private fun ItemMenu(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SearchBar(query: String, onQuery: (String) -> Unit, onClose: () -> Unit) {
+internal fun SearchBar(query: String, onQuery: (String) -> Unit, onClose: () -> Unit) {
     var text by remember { mutableStateOf(query) }
     val focus = remember { FocusRequester() }
     TopAppBar(
@@ -345,7 +357,7 @@ private fun SearchBar(query: String, onQuery: (String) -> Unit, onClose: () -> U
 }
 
 @Composable
-private fun Breadcrumbs(crumbs: List<com.androidexplorer.fs.Crumb>, onClick: (String) -> Unit) {
+internal fun Breadcrumbs(crumbs: List<com.androidexplorer.fs.Crumb>, onClick: (String) -> Unit) {
     if (crumbs.isEmpty()) return
     val state = rememberLazyListState()
     LaunchedEffect(crumbs) { state.scrollToItem((crumbs.size - 1).coerceAtLeast(0)) }
@@ -360,7 +372,7 @@ private fun Breadcrumbs(crumbs: List<com.androidexplorer.fs.Crumb>, onClick: (St
 }
 
 @Composable
-private fun FileThumb(f: VFile, settings: AppSettings, size: Int, selected: Boolean) {
+internal fun FileThumb(f: VFile, settings: AppSettings, size: Int, selected: Boolean) {
     val kind = MimeUtil.kindOf(f)
     Box(Modifier.size(size.dp).clip(RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
         if (selected) {
@@ -382,9 +394,10 @@ private fun FileThumb(f: VFile, settings: AppSettings, size: Int, selected: Bool
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FileList(
+internal fun FileList(
     files: List<VFile>, selection: Set<String>, settings: AppSettings, showParent: Boolean,
     onClick: (VFile) -> Unit, onLong: (VFile) -> Unit,
+    compact: Boolean = false,
     menu: @Composable (VFile, () -> Unit) -> Unit,
 ) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 88.dp)) {
@@ -395,21 +408,23 @@ private fun FileList(
                 Modifier.fillMaxWidth()
                     .background(if (sel) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
                     .combinedClickable(onClick = { onClick(f) }, onLongClick = { onLong(f) })
-                    .padding(start = 16.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                    .padding(start = if (compact) 8.dp else 16.dp, top = if (compact) 3.dp else 8.dp, bottom = if (compact) 3.dp else 8.dp, end = 0.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                FileThumb(f, settings, 44, sel)
-                Spacer(Modifier.width(14.dp))
+                FileThumb(f, settings, if (compact) 32 else 44, sel)
+                Spacer(Modifier.width(if (compact) 8.dp else 14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(f.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge,
+                    Text(f.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
                         color = if (f.hidden) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
                     val info = buildList {
                         if (f.isDirectory) { if (f.childCount >= 0) add("${f.childCount} el.") } else add(formatSize(f.size))
                         if (f.modified > 0) add(formatDate(f.modified))
                     }.joinToString("  ·  ")
                     Text(if (showParent && f.parent != null) "$info\n${f.parent}" else info,
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
                 }
                 Box {
                     IconButton(onClick = { open = true }) { Icon(Icons.Filled.MoreVert, "Možnosti", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -422,7 +437,7 @@ private fun FileList(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FileGrid(files: List<VFile>, selection: Set<String>, settings: AppSettings, onClick: (VFile) -> Unit, onLong: (VFile) -> Unit) {
+internal fun FileGrid(files: List<VFile>, selection: Set<String>, settings: AppSettings, onClick: (VFile) -> Unit, onLong: (VFile) -> Unit) {
     LazyVerticalGrid(
         columns = GridCells.Adaptive(104.dp), modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(8.dp, 8.dp, 8.dp, 88.dp),
@@ -446,7 +461,7 @@ private fun FileGrid(files: List<VFile>, selection: Set<String>, settings: AppSe
 }
 
 @Composable
-private fun EmptyState(text: String) {
+internal fun EmptyState(text: String) {
     LazyColumn(Modifier.fillMaxSize()) {
         item {
             Column(Modifier.fillMaxWidth().padding(top = 120.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -459,7 +474,7 @@ private fun EmptyState(text: String) {
 }
 
 @Composable
-private fun ErrorState(error: String, auth: Boolean, onRetry: () -> Unit, onAuth: () -> Unit) {
+internal fun ErrorState(error: String, auth: Boolean, onRetry: () -> Unit, onAuth: () -> Unit) {
     LazyColumn(Modifier.fillMaxSize()) {
         item {
             Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {

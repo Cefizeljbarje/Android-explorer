@@ -26,7 +26,12 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AudioFile
-import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.VerticalSplit
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import com.androidexplorer.data.Bookmark
+import com.androidexplorer.ui.NameDialog
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Delete
@@ -93,12 +98,16 @@ fun HomeScreen(vm: MainViewModel, taskPanel: @Composable () -> Unit) {
     var editServer by remember { mutableStateOf<ServerConfig?>(null) }
     var newServer by remember { mutableStateOf(false) }
     var confirmDriveOff by remember { mutableStateOf(false) }
+    var addFav by remember { mutableStateOf(false) }
+    var favMenu by remember { mutableStateOf<Bookmark?>(null) }
+    var favRename by remember { mutableStateOf<Bookmark?>(null) }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Raziskovalec", fontWeight = FontWeight.SemiBold) },
                 actions = {
+                    IconButton(onClick = vm::toggleDual) { Icon(Icons.Filled.VerticalSplit, "Razdeljen pogled (Commander)") }
                     IconButton(onClick = { vm.pushOverlay(Overlay.Storage) }) { Icon(Icons.Filled.PieChart, "Analiza shrambe") }
                     IconButton(onClick = { vm.pushOverlay(Overlay.Settings) }) { Icon(Icons.Filled.Settings, "Nastavitve") }
                 },
@@ -113,6 +122,24 @@ fun HomeScreen(vm: MainViewModel, taskPanel: @Composable () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
+            section("Priljubljeno")
+            if (bookmarks.isEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Text("Še ni priljubljenih map. V mapi tapnite ☆ ali dodajte pot spodaj.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            items(bookmarks, span = { GridItemSpan(maxLineSpan) }) { b ->
+                ListCard(Icons.Filled.Star, b.name, vm.sourceName(b.sourceId) + " · " + b.path,
+                    trailing = { IconButton(onClick = { favMenu = b }) { Icon(Icons.Filled.MoreVert, "Možnosti") } },
+                    onLongClick = { favMenu = b }) { vm.openSource(b.sourceId, b.path) }
+            }
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                OutlinedButton(onClick = { addFav = true }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Filled.Add, null); Spacer(Modifier.width(8.dp)); Text("Dodaj pot med priljubljene")
+                }
+            }
+
             section("Shramba")
             items(volumes, span = { GridItemSpan(maxLineSpan) }) { v ->
                 StorageCard(
@@ -127,14 +154,6 @@ fun HomeScreen(vm: MainViewModel, taskPanel: @Composable () -> Unit) {
             section("Kategorije")
             items(categoryTiles) { (cat, icon, color) ->
                 CategoryTile(cat.title, icon, color) { vm.openSource(CategorySource.ID, cat.key) }
-            }
-
-            if (bookmarks.isNotEmpty()) {
-                section("Zaznamki")
-                items(bookmarks, span = { GridItemSpan(maxLineSpan) }) { b ->
-                    ListCard(Icons.Filled.Bookmark, b.name, vm.sourceName(b.sourceId) + " · " + b.path,
-                        onLongClick = { vm.removeBookmark(b) }) { vm.openSource(b.sourceId, b.path) }
-                }
             }
 
             section("Oblak")
@@ -207,6 +226,30 @@ fun HomeScreen(vm: MainViewModel, taskPanel: @Composable () -> Unit) {
             onSave = { vm.saveServer(it); newServer = false; editServer = null },
         )
     }
+    if (addFav) AddFavoriteDialog(vm.volumes.value.firstOrNull()?.path ?: "/", onDismiss = { addFav = false }) { name, path ->
+        vm.addFavoritePath(name, path).also { if (it == null) addFav = false }
+    }
+    favMenu?.let { b ->
+        val idx = bookmarks.indexOfFirst { it.sourceId == b.sourceId && it.path == b.path }
+        AlertDialog(
+            onDismissRequest = { favMenu = null },
+            title = { Text(b.name) },
+            text = {
+                Column {
+                    Text(vm.sourceName(b.sourceId) + " · " + b.path, style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = { favRename = b; favMenu = null }) { Text("Preimenuj") }
+                    TextButton(enabled = idx > 0, onClick = { vm.moveBookmark(b, -1); favMenu = null }) { Text("Premakni gor") }
+                    TextButton(enabled = idx < bookmarks.lastIndex, onClick = { vm.moveBookmark(b, 1); favMenu = null }) { Text("Premakni dol") }
+                    TextButton(onClick = { vm.removeBookmark(b); favMenu = null }) { Text("Odstrani", color = MaterialTheme.colorScheme.error) }
+                }
+            },
+            confirmButton = { TextButton(onClick = { favMenu = null }) { Text("Zapri") } },
+        )
+    }
+    favRename?.let { b ->
+        NameDialog("Preimenuj priljubljeno", b.name, "Shrani", onDismiss = { favRename = null }) { vm.renameBookmark(b, it); favRename = null }
+    }
     if (confirmDriveOff) {
         ConfirmDialog("Odklopi Google Drive", "Aplikacija bo pozabila povezavo z Google Drive.", "Odklopi",
             onDismiss = { confirmDriveOff = false }) { vm.disconnectDrive(); confirmDriveOff = false }
@@ -230,6 +273,28 @@ private fun LazyGridScope.section(title: String) {
         Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
             modifier = Modifier.padding(top = 16.dp, bottom = 2.dp))
     }
+}
+
+@Composable
+private fun AddFavoriteDialog(initialPath: String, onDismiss: () -> Unit, onAdd: (String, String) -> String?) {
+    var name by remember { mutableStateOf("") }
+    var path by remember { mutableStateOf(initialPath.trimEnd('/') + "/") }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Dodaj priljubljeno pot") },
+        text = {
+            Column {
+                OutlinedTextField(path, { path = it; error = null }, label = { Text("Pot do mape") }, singleLine = true,
+                    isError = error != null, supportingText = error?.let { { Text(it) } }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(name, { name = it }, label = { Text("Ime (neobvezno)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Text("Mape na Drive ali strežniku dodate z ☆ v zgornji vrstici, ko ste v mapi.",
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+            }
+        },
+        confirmButton = { TextButton(enabled = path.isNotBlank(), onClick = { error = onAdd(name.trim(), path.trim()) }) { Text("Dodaj") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Prekliči") } },
+    )
 }
 
 @Composable

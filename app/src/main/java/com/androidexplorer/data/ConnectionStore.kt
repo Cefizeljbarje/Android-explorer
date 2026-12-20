@@ -67,4 +67,16 @@ class BookmarkStore(context: Context) {
     fun contains(sourceId: String, path: String) = _items.value.any { it.sourceId == sourceId && it.path == path }
     fun add(b: Bookmark) { if (!contains(b.sourceId, b.path)) persist(_items.value + b) }
     fun remove(sourceId: String, path: String) = persist(_items.value.filterNot { it.sourceId == sourceId && it.path == path })
+
+    fun rename(b: Bookmark, name: String) =
+        persist(_items.value.map { if (it.sourceId == b.sourceId && it.path == b.path) it.copy(name = name) else it })
+
+    fun move(b: Bookmark, delta: Int) {
+        val list = _items.value.toMutableList()
+        val i = list.indexOfFirst { it.sourceId == b.sourceId && it.path == b.path }
+        val j = i + delta
+        if (i < 0 || j !in list.indices) return
+        list.add(j, list.removeAt(i))
+        persist(list)
+    }
 }

@@ -55,6 +55,7 @@ import com.androidexplorer.ui.PropertiesDialog
 import com.androidexplorer.ui.TaskCard
 import com.androidexplorer.ui.UiEvent
 import com.androidexplorer.ui.screens.BrowserScreen
+import com.androidexplorer.ui.screens.DualScreen
 import com.androidexplorer.ui.screens.EditorScreen
 import com.androidexplorer.ui.screens.HomeScreen
 import com.androidexplorer.ui.screens.ImageViewerScreen
@@ -122,7 +123,11 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun AppContent() {
-        val state by vm.state.collectAsState()
+        val settings by vm.settings.collectAsState()
+        val active by vm.activeIndex.collectAsState()
+        val s0 by vm.panes[0].state.collectAsState()
+        val s1 by vm.panes[1].state.collectAsState()
+        val state = if (settings.dualPane && active == 1) s1 else s0
         val overlays by vm.overlays.collectAsState()
         val busy by vm.busy.collectAsState()
         val props by vm.props.collectAsState()
@@ -162,7 +167,11 @@ class MainActivity : ComponentActivity() {
             Overlay.Trash -> TrashScreen(vm)
             Overlay.Storage -> StorageScreen(vm)
             Overlay.Settings -> SettingsScreen(vm)
-            null -> if (state.location == null) HomeScreen(vm, taskPanel) else BrowserScreen(vm, taskPanel)
+            null -> when {
+                settings.dualPane -> DualScreen(vm, taskPanel)
+                state.location == null -> HomeScreen(vm, taskPanel)
+                else -> BrowserScreen(vm, taskPanel)
+            }
         }
 
         busy?.let { BusyDialog(it, vm::cancelBusy) }

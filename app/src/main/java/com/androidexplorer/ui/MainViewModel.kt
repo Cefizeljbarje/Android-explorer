@@ -99,8 +99,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val bookmarks: StateFlow<List<Bookmark>> = ex.bookmarks.items
     private val driveAuth: DriveAuth = registry.driveAuth
 
-    private val _state = MutableStateFlow(BrowserState())
-    val state: StateFlow<BrowserState> = _state.asStateFlow()
+    val panes: List<Pane> = List(2) { i -> Pane(i, viewModelScope, registry, settings, ex.bookmarks, ::toast) }
+    private val _active = MutableStateFlow(0)
+    val activeIndex: StateFlow<Int> = _active.asStateFlow()
+    /** Aktivna plošča (v enojnem pogledu vedno prva). */
+    val pane: Pane get() = panes[if (settings.value.dualPane) _active.value else 0]
+    val otherPane: Pane get() = panes[1 - pane.index]
+    val state: StateFlow<BrowserState> get() = pane.state
 
     private val _overlays = MutableStateFlow<List<Overlay>>(emptyList())
     val overlays: StateFlow<List<Overlay>> = _overlays.asStateFlow()
@@ -127,17 +132,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _trash = MutableStateFlow<List<TrashEntry>>(emptyList())
     val trash: StateFlow<List<TrashEntry>> = _trash.asStateFlow()
 
-    private val history = ArrayDeque<Location>()
-    private var raw: List<VFile> = emptyList()
-    private var searchResults: List<VFile>? = null
-    private var loadJob: Job? = null
 
     init {
-        viewModelScope.launch { settings.collect { applyFilter() } }
+        viewModelScope.launch { settings.collect { panes.forEach { it.applyFilter() } } }
         viewModelScope.launch {
             tasks.completed.collect { t ->
                 if (t.error != null) toast("Napaka: ${t.error}")
-                refresh(silent = true)
+                panes.forEach { it.refresh(silent = true) }
                 refreshHome()
             }
         }
@@ -165,150 +166,95 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- navigacija
 
-    val atHome: Boolean get() = _state.value.location == null
+    val atHome: Boolean get() = pane.location == null
 
-    fun open(loc: Location, pushHistory: Boolean = true) {
-        val cur = _state.value.location
-        if (pushHistory && cur != null && cur != loc) history.addLast(cur)
-        if (cur == null) history.clear()
-        searchResults = null
-        _state.update { it.copy(location = loc, selection = emptySet(), searchQuery = null, error = null, authRequired = false, files = emptyList()) }
-        load()
-    }
+    fun activate(index: Int) { if (_active.value != index) _active.value = index }
 
-    fun openSource(sourceId: String, path: String? = null) {
-        val src = runCatching { registry.get(sourceId) }.getOrElse { toast(it.message ?: "Napaka"); return }
-        _state.update { it.copy(location = null) }
-        open(Location(sourceId, path ?: src.rootPath))
-    }
+    fun open(loc: Location, pushHistory: Boolean = true) = pane.open(loc, pushHistory)
 
-    fun goHome() {
-        loadJob?.cancel()
-        history.clear()
-        searchResults = null
-        _state.value = BrowserState()
-        refreshHome()
-    }
+    fun openSource(sourceId: String, path: String? = null) = pane.openSource(sourceId, path)
+
+    fun goHome() { pane.goHome(); refreshHome() }
 
     /** Vrne false, če ni več kam nazaj (zapre aplikacijo). */
     fun back(): Boolean {
         if (_overlays.value.isNotEmpty()) { closeOverlay(); return true }
-        val s = _state.value
-        if (s.selection.isNotEmpty()) { clearSelection(); return true }
-        if (s.searchQuery != null) { closeSearch(); return true }
-        if (s.location == null) return false
-        val prev = history.removeLastOrNull()
-        if (prev != null) {
-            open(prev, pushHistory = false)
-        } else {
-            val src = registry.get(s.location.sourceId)
-            val parent = src.parentOf(s.location.path)
-            if (parent != null && s.location.sourceId != "category") open(Location(s.location.sourceId, parent), false) else goHome()
-        }
-        return true
+        val handled = pane.back()
+        if (pane.location == null) refreshHome()
+        return handled
     }
 
-    fun goUp() {
-        val loc = _state.value.location ?: return
-        val parent = registry.get(loc.sourceId).parentOf(loc.path) ?: return goHome()
-        open(Location(loc.sourceId, parent))
-    }
+    fun goUp() = pane.goUp()
 
-    fun refresh(silent: Boolean = false) {
-        if (_state.value.location != null) load(silent)
-    }
+    fun refresh(silent: Boolean = false) = pane.refresh(silent)
 
-    private fun load(silent: Boolean = false) {
-        val loc = _state.value.location ?: return
-        loadJob?.cancel()
-        loadJob = viewModelScope.launch {
-            val src = registry.get(loc.sourceId)
-            _state.update {
-                it.copy(loading = !silent, error = null, readOnly = src.readOnly, isRemote = src.isRemote,
-                    bookmarked = ex.bookmarks.contains(loc.sourceId, loc.path))
-            }
-            try {
-                raw = withContext(Dispatchers.IO) { src.list(loc.path) }
-                val crumbs = src.crumbs(loc.path)
-                _state.update { it.copy(loading = false, crumbs = crumbs, title = crumbs.lastOrNull()?.name ?: src.displayName) }
-                applyFilter()
-            } catch (e: AuthRequiredException) {
-                _state.update { it.copy(loading = false, error = e.message, authRequired = true) }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                if (src.isRemote) registry.invalidate(loc.sourceId)
-                _state.update { it.copy(loading = false, error = e.message ?: e.javaClass.simpleName, crumbs = runCatching { src.crumbs(loc.path) }.getOrDefault(emptyList())) }
+    fun startSearch() = pane.startSearch()
+    fun search(query: String) = pane.search(query)
+    fun closeSearch() = pane.closeSearch()
+
+    fun toggleSelect(f: VFile) = pane.toggleSelect(f)
+    fun selectAll() = pane.selectAll()
+    fun invertSelection() = pane.invertSelection()
+    fun clearSelection() = pane.clearSelection()
+    fun selectedFiles(): List<VFile> = pane.selectedFiles()
+
+    // --------------------------------------------------------- razdeljen pogled
+
+    fun toggleDual() {
+        val on = !settings.value.dualPane
+        settingsStore.update { it.copy(dualPane = on) }
+        if (on) {
+            _active.value = 0
+            val first = panes[0].location
+            if (panes[1].location == null) {
+                if (first != null) panes[1].open(first) else panes[1].openSource("local")
             }
         }
     }
 
-    private fun applyFilter() {
-        val s = settings.value
-        val base = searchResults ?: raw
-        val visible = if (s.showHidden) base else base.filterNot { it.hidden }
-        val cmp: Comparator<VFile> = when (s.sortBy) {
-            SortBy.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
-            SortBy.SIZE -> compareBy<VFile> { it.size }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
-            SortBy.DATE -> compareBy<VFile> { it.modified }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
-            SortBy.TYPE -> compareBy<VFile> { it.extension }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
-        }
-        var sorted = visible.sortedWith(if (s.ascending) cmp else cmp.reversed())
-        if (s.foldersFirst) sorted = sorted.sortedBy { !it.isDirectory }
-        _state.update { st -> st.copy(files = sorted, selection = st.selection.filter { k -> sorted.any { it.key == k } }.toSet()) }
+    /** Kopiraj / premakni izbrane datoteke iz aktivne v drugo ploščo (F5 / F6). */
+    fun transferToOther(move: Boolean) {
+        val items = pane.selectedFiles()
+        if (items.isEmpty()) { toast("Najprej izberite datoteke"); return }
+        val dest = otherPane.location ?: run { toast("V drugi plošči izberite ciljno mapo"); return }
+        if (otherPane.state.value.readOnly) { toast("V ciljno mapo ni mogoče pisati"); return }
+        tasks.transfer(items, dest.sourceId, dest.path, move)
+        pane.clearSelection()
     }
 
-    // ------------------------------------------------------------------- iskanje
-
-    fun startSearch() = _state.update { it.copy(searchQuery = "") }
-
-    fun search(query: String) {
-        val loc = _state.value.location ?: return
-        _state.update { it.copy(searchQuery = query) }
-        if (query.isBlank()) { searchResults = null; applyFilter(); return }
-        loadJob?.cancel()
-        loadJob = viewModelScope.launch {
-            _state.update { it.copy(searching = true) }
-            val src = registry.get(loc.sourceId)
-            searchResults = if (src.id == "category") {
-                raw.filter { it.name.contains(query, ignoreCase = true) }
-            } else runCatching { withContext(Dispatchers.IO) { src.search(loc.path, query) } }
-                .getOrElse { toast(it.message ?: "Napaka pri iskanju"); emptyList() }
-            _state.update { it.copy(searching = false) }
-            applyFilter()
-        }
+    /** Druga plošča odpre isto mapo kot aktivna. */
+    fun syncOther() {
+        val loc = pane.location ?: return
+        otherPane.open(loc)
     }
 
-    fun closeSearch() {
-        searchResults = null
-        _state.update { it.copy(searchQuery = null, searching = false) }
-        applyFilter()
+    fun swapPanes() {
+        val a = panes[0].location
+        val b = panes[1].location
+        if (b != null) panes[0].open(b) else panes[0].goHome()
+        if (a != null) panes[1].open(a) else panes[1].goHome()
     }
-
-    // -------------------------------------------------------------------- izbira
-
-    fun toggleSelect(f: VFile) = _state.update {
-        it.copy(selection = if (f.key in it.selection) it.selection - f.key else it.selection + f.key)
-    }
-    fun selectAll() = _state.update { it.copy(selection = it.files.map { f -> f.key }.toSet()) }
-    fun invertSelection() = _state.update { it.copy(selection = it.files.map { f -> f.key }.toSet() - it.selection) }
-    fun clearSelection() = _state.update { it.copy(selection = emptySet()) }
-    fun selectedFiles(): List<VFile> = _state.value.let { s -> s.files.filter { it.key in s.selection } }
 
     // ------------------------------------------------------------- odpiranje
 
-    fun onClick(f: VFile) {
-        if (_state.value.selection.isNotEmpty()) { toggleSelect(f); return }
-        if (f.isDirectory) { open(Location(f.source, f.path)); return }
-        openFile(f)
+    fun onClick(f: VFile, p: Pane = pane) {
+        activate(p.index)
+        if (p.state.value.selection.isNotEmpty()) { p.toggleSelect(f); return }
+        if (f.isDirectory) { p.open(Location(f.source, f.path)); return }
+        openFile(f, p = p)
     }
 
-    fun openFile(f: VFile, forceExternal: Boolean = false) {
+    fun onLongClick(f: VFile, p: Pane = pane) {
+        activate(p.index)
+        p.toggleSelect(f)
+    }
+
+    fun openFile(f: VFile, forceExternal: Boolean = false, p: Pane = pane) {
         val kind = MimeUtil.kindOf(f)
         if (!forceExternal) {
             when {
                 kind == FileKind.IMAGE -> {
-                    val imgs = _state.value.files.filter { MimeUtil.kindOf(it) == FileKind.IMAGE }
+                    val imgs = p.state.value.files.filter { MimeUtil.kindOf(it) == FileKind.IMAGE }
                     val list = if (imgs.any { it.key == f.key }) imgs else listOf(f)
                     pushOverlay(Overlay.Images(list, list.indexOfFirst { it.key == f.key }.coerceAtLeast(0)))
                     return
@@ -376,8 +322,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun paste() {
         val clip = _clipboard.value ?: return
-        val loc = _state.value.location ?: return
-        if (_state.value.readOnly) { toast("Tu ni mogoče prilepiti"); return }
+        val loc = pane.location ?: return
+        if (pane.state.value.readOnly) { toast("Tu ni mogoče prilepiti"); return }
         tasks.transfer(clip.items, loc.sourceId, loc.path, clip.cut)
         if (clip.cut) _clipboard.value = null
     }
@@ -391,12 +337,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun rename(f: VFile, newName: String) = op("Preimenovano") { registry.get(f.source).rename(f, newName) }
 
     fun mkdir(name: String) {
-        val loc = _state.value.location ?: return
+        val loc = pane.location ?: return
         op("Mapa ustvarjena") { registry.get(loc.sourceId).mkdir(loc.path, name) }
     }
 
     fun newFile(name: String) {
-        val loc = _state.value.location ?: return
+        val loc = pane.location ?: return
         op("Datoteka ustvarjena") { registry.get(loc.sourceId).createFile(loc.path, name) }
     }
 
@@ -406,7 +352,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) { block() }
                 toast(success)
                 clearSelection()
-                refresh(silent = true)
+                panes.forEach { it.refresh(silent = true) }
             } catch (e: Throwable) {
                 toast("Napaka: ${e.message}")
             }
@@ -414,7 +360,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun compress(items: List<VFile>, zipName: String) {
-        val loc = _state.value.location ?: return
+        val loc = pane.location ?: return
         if (items.any { it.source != LocalSource.ID } || loc.sourceId != LocalSource.ID) {
             toast("Stiskanje je na voljo za lokalne datoteke"); return
         }
@@ -454,7 +400,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Nalaganje datotek, izbranih v sistemskem izbirniku, v trenutno mapo. */
     fun uploadUris(uris: List<Uri>) {
-        val loc = _state.value.location ?: return
+        val loc = pane.location ?: return
         if (uris.isEmpty()) return
         val cr = getApplication<Application>().contentResolver
         tasks.run("Nalaganje ${uris.size} datotek") {
@@ -474,19 +420,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun toggleBookmark() {
-        val s = _state.value
-        val loc = s.location ?: return
+        val p = pane
+        val loc = p.location ?: return
         if (ex.bookmarks.contains(loc.sourceId, loc.path)) ex.bookmarks.remove(loc.sourceId, loc.path)
-        else ex.bookmarks.add(Bookmark(loc.sourceId, loc.path, s.title))
-        _state.update { it.copy(bookmarked = ex.bookmarks.contains(loc.sourceId, loc.path)) }
+        else ex.bookmarks.add(Bookmark(loc.sourceId, loc.path, p.state.value.title))
+        panes.forEach { it.updateBookmarked() }
     }
 
-    fun removeBookmark(b: Bookmark) = ex.bookmarks.remove(b.sourceId, b.path)
+    /** Doda priljubljeno lokalno pot (vpisano ročno). Vrne napako ali null. */
+    fun addFavoritePath(name: String, path: String): String? {
+        val f = File(path.trim())
+        if (!f.isDirectory) return "Mapa ne obstaja"
+        ex.bookmarks.add(Bookmark(LocalSource.ID, f.absolutePath, name.ifBlank { f.name.ifEmpty { f.absolutePath } }))
+        panes.forEach { it.updateBookmarked() }
+        return null
+    }
+
+    fun renameBookmark(b: Bookmark, name: String) = ex.bookmarks.rename(b, name)
+
+    fun moveBookmark(b: Bookmark, delta: Int) = ex.bookmarks.move(b, delta)
+
+    fun removeBookmark(b: Bookmark) { ex.bookmarks.remove(b.sourceId, b.path); panes.forEach { it.updateBookmarked() } }
 
     fun openLocationOf(f: VFile) {
         val parent = f.parent ?: return
-        _state.update { it.copy(location = null) }
-        open(Location(f.source, parent))
+        pane.open(Location(f.source, parent))
     }
 
     // ------------------------------------------------------------- lastnosti
@@ -538,7 +496,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         try {
             val bytes = text.toByteArray(Charsets.UTF_8)
             registry.get(f.source).overwrite(f, bytes.inputStream(), bytes.size.toLong())
-            withContext(Dispatchers.Main) { toast("Shranjeno"); refresh(silent = true) }
+            withContext(Dispatchers.Main) { toast("Shranjeno"); panes.forEach { it.refresh(silent = true) } }
             true
         } catch (e: Throwable) {
             withContext(Dispatchers.Main) { toast("Shranjevanje ni uspelo: ${e.message}") }
@@ -594,7 +552,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 when (val r = driveAuth.authorize()) {
-                    is DriveAuth.Result.Ok -> { toast("Google Drive povezan"); refreshHome(); if (_state.value.authRequired) refresh() }
+                    is DriveAuth.Result.Ok -> { toast("Google Drive povezan"); refreshHome(); panes.forEach { if (it.state.value.authRequired) it.refresh() } }
                     is DriveAuth.Result.NeedsResolution -> _events.tryEmit(UiEvent.LaunchAuth(r.intent))
                 }
             } catch (e: Throwable) {
@@ -608,7 +566,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             driveAuth.handleResultIntent(data)
             toast("Google Drive povezan")
             refreshHome()
-            if (_state.value.authRequired) refresh()
+            panes.forEach { if (it.state.value.authRequired) it.refresh() }
         } catch (e: Throwable) {
             toast("Prijava preklicana ali neuspešna: ${e.message}")
         }
