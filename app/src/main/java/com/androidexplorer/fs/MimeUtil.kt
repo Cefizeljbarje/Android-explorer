@@ -1,0 +1,47 @@
+package com.androidexplorer.fs
+
+import android.webkit.MimeTypeMap
+
+enum class FileKind { FOLDER, IMAGE, VIDEO, AUDIO, TEXT, CODE, PDF, DOC, SHEET, SLIDES, ARCHIVE, APK, OTHER }
+
+object MimeUtil {
+    private val textExt = setOf("txt", "md", "log", "csv", "ini", "conf", "cfg", "properties", "nfo", "srt", "rtf")
+    private val codeExt = setOf(
+        "kt", "kts", "java", "xml", "json", "yaml", "yml", "html", "htm", "css", "js", "ts", "py", "c", "h",
+        "cpp", "hpp", "cs", "go", "rs", "sh", "bat", "sql", "gradle", "php", "rb", "swift", "toml", "scl", "lua"
+    )
+    private val archiveExt = setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz", "jar")
+
+    fun mimeOf(name: String): String {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        if (ext in textExt || ext in codeExt) {
+            return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)?.takeIf { it.startsWith("text") } ?: "text/plain"
+        }
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+    }
+
+    fun kindOf(f: VFile): FileKind {
+        if (f.isDirectory) return FileKind.FOLDER
+        val ext = f.extension
+        val mime = f.mime ?: mimeOf(f.name)
+        return when {
+            ext == "apk" -> FileKind.APK
+            ext in archiveExt -> FileKind.ARCHIVE
+            ext == "pdf" || mime == "application/pdf" -> FileKind.PDF
+            mime.startsWith("image/") -> FileKind.IMAGE
+            mime.startsWith("video/") -> FileKind.VIDEO
+            mime.startsWith("audio/") -> FileKind.AUDIO
+            ext in codeExt -> FileKind.CODE
+            ext in textExt || mime.startsWith("text/") -> FileKind.TEXT
+            ext in setOf("doc", "docx", "odt") || mime == "application/vnd.google-apps.document" -> FileKind.DOC
+            ext in setOf("xls", "xlsx", "ods") || mime == "application/vnd.google-apps.spreadsheet" -> FileKind.SHEET
+            ext in setOf("ppt", "pptx", "odp") || mime == "application/vnd.google-apps.presentation" -> FileKind.SLIDES
+            else -> FileKind.OTHER
+        }
+    }
+
+    fun isEditableText(f: VFile): Boolean {
+        val k = kindOf(f)
+        return (k == FileKind.TEXT || k == FileKind.CODE) && f.size < 5L * 1024 * 1024
+    }
+}
