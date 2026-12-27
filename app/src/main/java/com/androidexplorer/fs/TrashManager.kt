@@ -36,18 +36,29 @@ class TrashManager {
 
     fun isInTrash(f: File) = f.absolutePath.startsWith(dir.absolutePath)
 
+    /** Koš deluje samo na notranji shrambi (premik brez kopiranja). */
+    fun canTrash(f: File) =
+        f.absolutePath.startsWith(Environment.getExternalStorageDirectory().absolutePath + "/") && !isInTrash(f)
+
+    /** Trajno odstrani elemente, starejše od [days] dni. */
     @Synchronized
-    fun moveToTrash(f: File): Boolean {
-        // Koš deluje samo na istem nosilcu (premik brez kopiranja).
-        if (!f.absolutePath.startsWith(Environment.getExternalStorageDirectory().absolutePath)) return false
+    fun purge(days: Int, now: Long = System.currentTimeMillis()) {
+        if (days <= 0) return
+        load().filter { now - it.deletedAt > days * 86_400_000L }.forEach { deleteForever(it) }
+    }
+
+    @Synchronized
+    fun moveToTrash(f: File): TrashEntry? {
+        if (!canTrash(f)) return null
         val id = "${System.currentTimeMillis()}_${(1000..9999).random()}"
         val size = if (f.isDirectory) f.totalSize().first else f.length()
         val dest = File(dir, id)
-        if (!f.renameTo(dest)) return false
+        if (!f.renameTo(dest)) return null
         val list = load()
-        list += TrashEntry(id, f.name, f.absolutePath, System.currentTimeMillis(), size, dest.isDirectory)
+        val entry = TrashEntry(id, f.name, f.absolutePath, System.currentTimeMillis(), size, dest.isDirectory)
+        list += entry
         save(list)
-        return true
+        return entry
     }
 
     fun entries(): List<TrashEntry> = load().sortedByDescending { it.deletedAt }

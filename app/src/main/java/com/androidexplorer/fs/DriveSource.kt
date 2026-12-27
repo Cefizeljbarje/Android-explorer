@@ -196,13 +196,13 @@ class DriveSource(private val auth: DriveAuth) : FileSource {
         }, input, size, mime, progress, parent)
     }
 
-    override suspend fun overwrite(file: VFile, input: InputStream, size: Long): VFile {
+    override suspend fun overwrite(file: VFile, input: InputStream, size: Long, progress: (Long) -> Unit): VFile {
         val mime = file.mime ?: MimeUtil.mimeOf(file.name)
         return resumable({
             it.url("$upApi/files/${file.path}?uploadType=resumable&fields=$fields&supportsAllDrives=true")
                 .header("X-Upload-Content-Type", mime)
                 .patch("{}".toRequestBody(json))
-        }, input, size, mime, {}, file.parent)
+        }, input, size, mime, progress, file.parent)
     }
 
     override suspend fun search(path: String, query: String, limit: Int): List<VFile> =

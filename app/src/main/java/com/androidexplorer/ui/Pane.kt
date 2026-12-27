@@ -4,8 +4,12 @@ import com.androidexplorer.data.AppSettings
 import com.androidexplorer.data.BookmarkStore
 import com.androidexplorer.data.SortBy
 import com.androidexplorer.fs.AuthRequiredException
+import com.androidexplorer.fs.MimeUtil
+import com.androidexplorer.fs.TypeFilter
 import com.androidexplorer.fs.SourceRegistry
 import com.androidexplorer.fs.VFile
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +38,14 @@ class Pane(
     private var raw: List<VFile> = emptyList()
     private var searchResults: List<VFile>? = null
     private var loadJob: Job? = null
+    /** Nazadnje izbrani element; dolg pritisk na drugega izbere vse vmes. */
+    private var anchor: String? = null
+
+    /** Položaj drsenja za vsako obiskano mapo, da se ob vrnitvi seznam ne začne na vrhu. */
+    private val listStates = HashMap<Location, LazyListState>()
+    private val gridStates = HashMap<Location, LazyGridState>()
+    fun listState(loc: Location): LazyListState = listStates.getOrPut(loc) { LazyListState() }
+    fun gridState(loc: Location): LazyGridState = gridStates.getOrPut(loc) { LazyGridState() }
 
     // ---------------------------------------------------------------- navigacija
 
@@ -42,7 +54,8 @@ class Pane(
         if (pushHistory && cur != null && cur != loc) history.addLast(cur)
         if (cur == null) history.clear()
         searchResults = null
-        _state.update { it.copy(location = loc, selection = emptySet(), searchQuery = null, error = null, authRequired = false, files = emptyList()) }
+        _state.update { it.copy(location = loc, selection = emptySet(), searchQuery = null, error = null, authRequired = false,
+            files = emptyList(), filter = null, filters = emptyList(), loading = true) }
         load()
     }
 
@@ -56,6 +69,7 @@ class Pane(
     fun goHome() {
         loadJob?.cancel()
         history.clear()
+        listStates.clear(); gridStates.clear()
         searchResults = null
         raw = emptyList()
         _state.value = BrowserState()
@@ -124,15 +138,25 @@ class Pane(
         val s = settings.value
         val base = searchResults ?: raw
         val visible = if (s.showHidden) base else base.filterNot { it.hidden }
+        val kinds = visible.mapTo(HashSet()) { MimeUtil.kindOf(it) }
+        val filters = TypeFilter.entries.filter { t -> t.kinds.any { it in kinds } }
+        val filter = _state.value.filter?.takeIf { it in filters }
+        val shown = if (filter == null) visible else visible.filter { MimeUtil.kindOf(it) in filter.kinds }
         val cmp: Comparator<VFile> = when (s.sortBy) {
             SortBy.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
             SortBy.SIZE -> compareBy<VFile> { it.size }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
             SortBy.DATE -> compareBy<VFile> { it.modified }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
             SortBy.TYPE -> compareBy<VFile> { it.extension }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
         }
-        var sorted = visible.sortedWith(if (s.ascending) cmp else cmp.reversed())
+        var sorted = shown.sortedWith(if (s.ascending) cmp else cmp.reversed())
         if (s.foldersFirst) sorted = sorted.sortedBy { !it.isDirectory }
-        _state.update { st -> st.copy(files = sorted, selection = st.selection.filter { k -> sorted.any { it.key == k } }.toSet()) }
+        val keys = sorted.mapTo(HashSet()) { it.key }
+        _state.update { st -> st.copy(files = sorted, filter = filter, filters = filters, selection = st.selection.filterTo(HashSet()) { it in keys }) }
+    }
+
+    fun setFilter(f: TypeFilter?) {
+        _state.update { it.copy(filter = f) }
+        applyFilter()
     }
 
     // ------------------------------------------------------------------- iskanje
@@ -164,8 +188,20 @@ class Pane(
 
     // -------------------------------------------------------------------- izbira
 
-    fun toggleSelect(f: VFile) = _state.update {
-        it.copy(selection = if (f.key in it.selection) it.selection - f.key else it.selection + f.key)
+    fun toggleSelect(f: VFile) {
+        anchor = f.key
+        _state.update { it.copy(selection = if (f.key in it.selection) it.selection - f.key else it.selection + f.key) }
+    }
+
+    /** Izbere vse od nazadnje izbranega elementa do [f]; brez obstoječe izbire izbere samo [f]. */
+    fun selectRange(f: VFile) {
+        val s = _state.value
+        val from = s.files.indexOfFirst { it.key == anchor }
+        val to = s.files.indexOfFirst { it.key == f.key }
+        if (s.selection.isEmpty() || from < 0 || to < 0) { if (f.key !in s.selection) toggleSelect(f); return }
+        val range = s.files.subList(minOf(from, to), maxOf(from, to) + 1).map { it.key }
+        anchor = f.key
+        _state.update { it.copy(selection = it.selection + range) }
     }
     fun selectAll() = _state.update { it.copy(selection = it.files.map { f -> f.key }.toSet()) }
     fun invertSelection() = _state.update { it.copy(selection = it.files.map { f -> f.key }.toSet() - it.selection) }

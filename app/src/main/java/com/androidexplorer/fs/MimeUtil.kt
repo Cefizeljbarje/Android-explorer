@@ -4,13 +4,20 @@ import android.webkit.MimeTypeMap
 
 enum class FileKind { FOLDER, IMAGE, VIDEO, AUDIO, TEXT, CODE, PDF, DOC, SHEET, SLIDES, ARCHIVE, APK, OTHER }
 
+/** Filtri v brskalniku; vsak združuje sorodne vrste datotek. */
+enum class TypeFilter(val label: String, vararg val kinds: FileKind) {
+    IMAGES("Slike", FileKind.IMAGE), VIDEOS("Videi", FileKind.VIDEO), AUDIO("Zvok", FileKind.AUDIO),
+    DOCUMENTS("Dokumenti", FileKind.PDF, FileKind.DOC, FileKind.SHEET, FileKind.SLIDES, FileKind.TEXT, FileKind.CODE),
+    ARCHIVES("Arhivi", FileKind.ARCHIVE), APPS("Aplikacije", FileKind.APK),
+}
+
 object MimeUtil {
     private val textExt = setOf("txt", "md", "log", "csv", "ini", "conf", "cfg", "properties", "nfo", "srt", "rtf")
     private val codeExt = setOf(
         "kt", "kts", "java", "xml", "json", "yaml", "yml", "html", "htm", "css", "js", "ts", "py", "c", "h",
         "cpp", "hpp", "cs", "go", "rs", "sh", "bat", "sql", "gradle", "php", "rb", "swift", "toml", "scl", "lua"
     )
-    private val archiveExt = setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz", "jar")
+    private val archiveExt = setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz", "tbz2", "txz", "jar")
 
     fun mimeOf(name: String): String {
         val ext = name.substringAfterLast('.', "").lowercase()

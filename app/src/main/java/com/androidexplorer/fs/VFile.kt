@@ -51,8 +51,8 @@ interface FileSource {
     suspend fun upload(parent: String, name: String, input: InputStream, size: Long, progress: (Long) -> Unit): VFile
 
     /** Prepiše vsebino obstoječe datoteke. */
-    suspend fun overwrite(file: VFile, input: InputStream, size: Long): VFile =
-        upload(file.parent ?: rootPath, file.name, input, size) {}
+    suspend fun overwrite(file: VFile, input: InputStream, size: Long, progress: (Long) -> Unit = {}): VFile =
+        upload(file.parent ?: rootPath, file.name, input, size, progress)
 
     /** Hiter premik znotraj istega vira. Vrne null, če ni podprt. */
     suspend fun move(file: VFile, destParent: String): VFile? = null

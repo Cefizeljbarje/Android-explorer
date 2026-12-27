@@ -25,6 +25,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +43,8 @@ import androidx.compose.ui.unit.sp
 import com.androidexplorer.fs.VFile
 import com.androidexplorer.ui.ConfirmDialog
 import com.androidexplorer.ui.MainViewModel
+import com.androidexplorer.util.TextDocument
+import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -57,10 +60,15 @@ fun EditorScreen(vm: MainViewModel, file: VFile) {
     var saving by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val dirty = text != null && text != original
+    var doc by remember { mutableStateOf<TextDocument?>(null) }
+    // Vnos iz arhiva je samo začasna kopija, zato ga ni mogoče shraniti nazaj.
+    val ctx = LocalContext.current
+    val temporary = remember(file.key) { file.source == "local" && file.path.startsWith(ctx.cacheDir.path) }
+    DisposableEffect(dirty) { vm.setUnsaved(dirty); onDispose { vm.setUnsaved(false) } }
 
     LaunchedEffect(file.key) {
         runCatching { vm.loadText(file) }
-            .onSuccess { text = it; original = it }
+            .onSuccess { doc = it; text = it.text; original = it.text }
             .onFailure { error = it.message }
     }
     BackHandler { if (dirty) askDiscard = true else vm.closeOverlay() }
@@ -74,11 +82,12 @@ fun EditorScreen(vm: MainViewModel, file: VFile) {
                     IconButton(onClick = { fontSize = (fontSize - 2).coerceAtLeast(8) }) { Icon(Icons.Filled.TextDecrease, "Manjša pisava") }
                     IconButton(onClick = { fontSize = (fontSize + 2).coerceAtMost(32) }) { Icon(Icons.Filled.TextIncrease, "Večja pisava") }
                     IconButton(onClick = { wrap = !wrap }) { Icon(Icons.AutoMirrored.Filled.WrapText, "Prelom vrstic") }
-                    if (!editing) IconButton(onClick = { editing = true }) { Icon(Icons.Filled.Edit, "Uredi") }
+                    if (temporary) {} else if (!editing) IconButton(onClick = { editing = true }) { Icon(Icons.Filled.Edit, "Uredi") }
                     else IconButton(enabled = dirty && !saving, onClick = {
                         saving = true
+                        val saved = text ?: ""
                         scope.launch {
-                            if (vm.saveText(file, text ?: "")) original = text ?: ""
+                            if (vm.saveText(file, saved, doc!!)) original = saved
                             saving = false
                         }
                     }) { Icon(Icons.Filled.Save, "Shrani") }

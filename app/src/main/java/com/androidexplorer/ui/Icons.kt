@@ -14,9 +14,13 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.VideoFile
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.androidexplorer.fs.FileKind
+import com.androidexplorer.ui.theme.LocalDarkTheme
 
 fun FileKind.icon(): ImageVector = when (this) {
     FileKind.FOLDER -> Icons.Filled.Folder
@@ -34,17 +38,25 @@ fun FileKind.icon(): ImageVector = when (this) {
     FileKind.OTHER -> Icons.AutoMirrored.Filled.InsertDriveFile
 }
 
-fun FileKind.tint(): Color = when (this) {
-    FileKind.FOLDER -> Color(0xFFFFB300)
-    FileKind.IMAGE -> Color(0xFF43A047)
-    FileKind.VIDEO -> Color(0xFFE53935)
-    FileKind.AUDIO -> Color(0xFF8E24AA)
-    FileKind.TEXT, FileKind.DOC -> Color(0xFF1E88E5)
-    FileKind.CODE -> Color(0xFF546E7A)
-    FileKind.PDF -> Color(0xFFD32F2F)
-    FileKind.SHEET -> Color(0xFF2E7D32)
-    FileKind.SLIDES -> Color(0xFFEF6C00)
-    FileKind.ARCHIVE -> Color(0xFF6D4C41)
-    FileKind.APK -> Color(0xFF7CB342)
-    FileKind.OTHER -> Color(0xFF78909C)
+private fun FileKind.base(): Color = when (this) {
+    FileKind.FOLDER -> Color(0xFF2F6FDE)
+    FileKind.IMAGE -> Color(0xFF1F9D62)
+    FileKind.VIDEO -> Color(0xFFD6455D)
+    FileKind.AUDIO -> Color(0xFF8A4FD0)
+    FileKind.TEXT, FileKind.DOC -> Color(0xFF2B7BD6)
+    FileKind.CODE -> Color(0xFF52687A)
+    FileKind.PDF -> Color(0xFFCF3B33)
+    FileKind.SHEET -> Color(0xFF1E8449)
+    FileKind.SLIDES -> Color(0xFFD9691E)
+    FileKind.ARCHIVE -> Color(0xFF9A6B2F)
+    FileKind.APK -> Color(0xFF4C9A2A)
+    FileKind.OTHER -> Color(0xFF6B7A88)
+}
+
+/** Barva vrste datoteke, na temni podlagi posvetljena; mape so v barvi poudarka. */
+@Composable
+fun FileKind.tint(): Color = when {
+    this == FileKind.FOLDER -> MaterialTheme.colorScheme.primary
+    LocalDarkTheme.current -> lerp(base(), Color.White, 0.38f)
+    else -> base()
 }

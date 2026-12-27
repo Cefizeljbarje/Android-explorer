@@ -21,10 +21,23 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      # Posodobitve se nameščajo same, zato izdaja brez uspešnih testov ne sme nastati.
+      - name: Testi
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest --no-daemon
+
+      - name: Posnetki zaslonov
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: posnetki-zaslonov
+          path: app/build/screenshots
+          retention-days: 14
+
       - name: Zgradi debug APK
         # Številka različice = zaporedna številka gradnje (+100, da je vedno večja od lokalnih gradenj)
         run: |
-          chmod +x gradlew
           ./gradlew assembleDebug --no-daemon -PversionCode=$((GITHUB_RUN_NUMBER + 100))
 
       - name: Naloži APK
@@ -41,7 +54,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           CODE=$((GITHUB_RUN_NUMBER + 100))
-          cp app/build/outputs/apk/debug/app-debug.apk Raziskovalec-1.0.$CODE.apk
-          git log -1 --pretty=%B > notes.txt
-          gh release create "build-$CODE" "Raziskovalec-1.0.$CODE.apk" \
-            --title "Raziskovalec 1.0.$CODE" --notes-file notes.txt --target "$GITHUB_SHA" --latest
+          cp app/build/outputs/apk/debug/app-debug.apk Raziskovalec-2.0.$CODE.apk
+          # Opis izdaje je zadnji razdelek dnevnika sprememb.
+          awk '/^## /{n++; next} n==1' CHANGELOG.md > notes.txt
+          gh release create "build-$CODE" "Raziskovalec-2.0.$CODE.apk" \
+            --title "Raziskovalec 2.0.$CODE" --notes-file notes.txt --target "$GITHUB_SHA" --latest
