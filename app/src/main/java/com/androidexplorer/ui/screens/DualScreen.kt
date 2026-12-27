@@ -2,6 +2,7 @@ package com.androidexplorer.ui.screens
 
 import android.content.res.Configuration
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -44,7 +45,7 @@ import androidx.compose.material.icons.filled.SdCard
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Storage
@@ -64,7 +65,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -113,12 +113,14 @@ fun DualScreen(vm: MainViewModel, taskPanel: @Composable () -> Unit) {
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             if (cur.searchQuery != null) {
-                SearchBar(cur.searchQuery!!, onQuery = vm::search, onClose = vm::closeSearch)
+                SearchBar(cur.searchQuery!!, live = !cur.isRemote, onQuery = vm::search, onClose = vm::closeSearch)
             } else TopAppBar(
+                colors = browserBarColors(),
                 title = {
-                    Text(if (cur.selection.isNotEmpty()) "${cur.selection.size} izbranih" else "Commander",
+                    Text(if (cur.selection.isNotEmpty()) "Izbrano: ${cur.selection.size}" else "Dve plošči",
                         fontWeight = FontWeight.SemiBold)
                 },
                 actions = {
@@ -132,7 +134,7 @@ fun DualScreen(vm: MainViewModel, taskPanel: @Composable () -> Unit) {
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             MenuItem("Izberi vse", Icons.Filled.SelectAll) { menu = false; vm.selectAll() }
                             MenuItem("Obrni izbiro", Icons.Filled.SelectAll) { menu = false; vm.invertSelection() }
-                            MenuItem("Razvrsti in prikaz", Icons.Filled.Sort) { menu = false; dialog = BDialog.Sort }
+                            MenuItem("Razvrsti in prikaz", Icons.AutoMirrored.Filled.Sort) { menu = false; dialog = BDialog.Sort }
                             MenuItem("Osveži obe plošči", Icons.Filled.Refresh) { menu = false; vm.panes.forEach { it.refresh() } }
                             MenuItem("Izbira vira v plošči", Icons.Filled.Home) { menu = false; vm.goHome() }
                             HorizontalDivider()
@@ -151,7 +153,7 @@ fun DualScreen(vm: MainViewModel, taskPanel: @Composable () -> Unit) {
                     hasSelection = cur.selection.isNotEmpty(), single = selected.singleOrNull() != null,
                     readOnly = cur.readOnly, hasLocation = cur.location != null, clipCount = clip?.items?.size ?: 0,
                     onDelete = ::requestDelete,
-                    onRename = { selected.singleOrNull()?.let { dialog = BDialog.Rename(it) } },
+                    onRename = { dialog = selected.singleOrNull()?.let { BDialog.Rename(it) } ?: BDialog.BulkRename(selected) },
                     onNewFolder = { dialog = BDialog.NewFolder },
                     onInfo = { selected.singleOrNull()?.let { vm.showProperties(it); vm.clearSelection() } },
                 )
@@ -161,14 +163,13 @@ fun DualScreen(vm: MainViewModel, taskPanel: @Composable () -> Unit) {
     ) { pad ->
         val content: @Composable (Modifier) -> Unit = { m ->
             PaneView(vm, vm.panes[0], active == 0, m)
-            if (landscape) VerticalDivider() else HorizontalDivider()
             PaneView(vm, vm.panes[1], active == 1, m)
         }
         if (landscape) Row(Modifier.padding(pad).fillMaxSize()) { content(Modifier.weight(1f).fillMaxSize()) }
         else Column(Modifier.padding(pad).fillMaxSize()) { content(Modifier.weight(1f).fillMaxWidth()) }
     }
 
-    BrowserDialogs(vm, settings, dialog) { dialog = it }
+    BrowserDialogs(vm, settings, cur.readOnly, dialog) { dialog = it }
 }
 
 @Composable
@@ -179,9 +180,10 @@ private fun PaneView(vm: MainViewModel, pane: Pane, isActive: Boolean, modifier:
     var paneDialog by remember { mutableStateOf<BDialog?>(null) }
     Column(
         modifier
-            .padding(2.dp)
-            .border(BorderStroke(2.dp, border), RoundedCornerShape(6.dp))
-            .clip(RoundedCornerShape(6.dp))
+            .padding(horizontal = 6.dp, vertical = 3.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .border(BorderStroke(2.dp, border), RoundedCornerShape(16.dp))
             // Vsak dotik plošče jo naredi aktivno (dogodka ne porabi).
             .pointerInput(pane.index) {
                 awaitPointerEventScope {
@@ -192,16 +194,16 @@ private fun PaneView(vm: MainViewModel, pane: Pane, isActive: Boolean, modifier:
                 }
             },
     ) {
-        Surface(color = if (isActive) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
-            Row(Modifier.fillMaxWidth().height(36.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { pane.back(); if (pane.location == null) vm.refreshHome() }, modifier = Modifier.size(36.dp), enabled = s.location != null) {
+        Surface(color = if (isActive) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh) {
+            Row(Modifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { pane.back(); if (pane.location == null) vm.refreshHome() }, modifier = Modifier.size(40.dp), enabled = s.location != null) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "Nazaj", Modifier.size(18.dp))
                 }
                 Row(Modifier.weight(1f).horizontalScroll(rememberScrollState(), reverseScrolling = true), verticalAlignment = Alignment.CenterVertically) {
                     if (s.location == null) {
                         Text("Izberi lokacijo", style = MaterialTheme.typography.labelLarge)
                     } else {
-                        Text(vm.sourceName(s.location!!.sourceId) + ":", style = MaterialTheme.typography.labelSmall,
+                        Text(vm.sourceName(s.location!!.sourceId), style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         s.crumbs.drop(1).forEach { c ->
                             Text(" / ", style = MaterialTheme.typography.labelSmall)
@@ -210,10 +212,10 @@ private fun PaneView(vm: MainViewModel, pane: Pane, isActive: Boolean, modifier:
                         }
                     }
                 }
-                IconButton(onClick = { pane.goUp() }, modifier = Modifier.size(36.dp), enabled = s.location != null) {
+                IconButton(onClick = { pane.goUp() }, modifier = Modifier.size(40.dp), enabled = s.location != null) {
                     Icon(Icons.Filled.ArrowUpward, "Mapa višje", Modifier.size(18.dp))
                 }
-                IconButton(onClick = { pane.goHome(); vm.refreshHome() }, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = { pane.goHome(); vm.refreshHome() }, modifier = Modifier.size(40.dp)) {
                     Icon(Icons.Filled.Home, "Izbira vira", Modifier.size(18.dp))
                 }
             }
@@ -222,23 +224,11 @@ private fun PaneView(vm: MainViewModel, pane: Pane, isActive: Boolean, modifier:
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 s.location == null -> PanePicker(vm, pane)
-                s.error != null && s.files.isEmpty() -> ErrorState(s.error!!, s.authRequired, onRetry = { pane.refresh() }, onAuth = vm::connectDrive)
-                !s.loading && !s.searching && s.files.isEmpty() -> EmptyState(if (s.searchQuery != null) "Ni zadetkov" else "Prazno")
-                else -> FileList(
-                    s.files, s.selection, settings, compact = true,
-                    showParent = s.searchQuery != null || s.location?.sourceId == "category",
-                    onClick = { vm.onClick(it, pane) }, onLong = { vm.onLongClick(it, pane) },
-                    menu = { f, close ->
-                        ItemMenu(f, s.readOnly, close, vm,
-                            onRename = { paneDialog = BDialog.Rename(f) },
-                            onDelete = { if (settings.confirmDelete) paneDialog = BDialog.Delete(listOf(f)) else vm.delete(listOf(f)) },
-                            onCompress = { paneDialog = BDialog.Compress(listOf(f)) })
-                    },
-                )
+                else -> FilePane(vm, pane, s, compact = true, onMore = { paneDialog = BDialog.Item(it) })
             }
         }
     }
-    BrowserDialogs(vm, settings, paneDialog) { paneDialog = it }
+    BrowserDialogs(vm, settings, s.readOnly, paneDialog) { paneDialog = it }
 }
 
 /** Izbira vira za ploščo: priljubljeno, shrambe, oblak, strežniki. */
@@ -300,7 +290,7 @@ private fun CommanderBar(
         active == 0 -> Icons.Filled.ArrowDownward
         else -> Icons.Filled.ArrowUpward
     }
-    Surface(tonalElevation = 3.dp) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -312,6 +302,7 @@ private fun CommanderBar(
                 if (single && !readOnly) CmdButton(Icons.Filled.DriveFileRenameOutline, "Preimenuj", null, onRename)
                 if (single) CmdButton(Icons.Filled.Info, "Lastnosti", null, onInfo)
                 CmdButton(Icons.Filled.ContentPaste, "V odložišče", null) { vm.copySelection(false) }
+                if (!single && !readOnly) CmdButton(Icons.Filled.DriveFileRenameOutline, "Preimenuj", null, onRename)
             } else {
                 if (hasLocation && !readOnly) CmdButton(Icons.Filled.CreateNewFolder, "Nova mapa", null, onNewFolder)
                 if (clipCount > 0 && hasLocation) CmdButton(Icons.Filled.ContentPaste, "Prilepi ($clipCount)", null) { vm.paste() }

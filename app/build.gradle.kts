@@ -17,7 +17,7 @@ android {
         // Številko različice nastavi CI (-PversionCode=N), lokalno je 1.
         val ciVersion = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
         versionCode = ciVersion
-        versionName = "1.0.$ciVersion"
+        versionName = "2.0.$ciVersion"
         // Repozitorij, iz katerega aplikacija prenaša posodobitve (GitHub Releases).
         buildConfigField("String", "UPDATE_REPO", "\"Cefizeljbarje/Android-explorer\"")
     }
@@ -71,11 +71,14 @@ android {
     }
     testOptions {
         unitTests.isIncludeAndroidResources = true
-        unitTests.all { it.systemProperty("roborazzi.test.record", "true") }
+        unitTests.all {
+            it.systemProperty("roborazzi.test.record", "true")
+            it.maxParallelForks = 2
+        }
     }
     packaging {
         resources {
-            excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "META-INF/DEPENDENCIES", "META-INF/versions/9/OSGI-INF/MANIFEST.MF")
+            excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "META-INF/DEPENDENCIES", "META-INF/versions/9/OSGI-INF/MANIFEST.MF", "META-INF/{LICENSE,NOTICE}*")
         }
     }
 }
@@ -108,6 +111,16 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("commons-net:commons-net:3.11.1")
     implementation("com.github.mwiede:jsch:0.2.23")
+
+    // Arhivi: ZIP (tudi z geslom), 7z, tar, gz, bz2, xz
+    implementation("net.lingala.zip4j:zip4j:2.11.5")
+    implementation("org.apache.commons:commons-compress:1.27.1")
+    implementation("org.tukaani:xz:1.10")
+
+    // Vgrajeni predvajalnik in posodobitve v ozadju
+    implementation("androidx.media3:media3-exoplayer:1.6.1")
+    implementation("androidx.media3:media3-ui:1.6.1")
+    implementation("androidx.work:work-runtime-ktx:2.10.5")
 
     // Testi: izris zaslonov na JVM (Robolectric + Roborazzi)
     testImplementation("junit:junit:4.13.2")
