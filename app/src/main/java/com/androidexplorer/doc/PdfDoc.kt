@@ -36,9 +36,8 @@ data class PdfHit(val page: Int, val rects: List<FloatArray>)
  */
 class PdfDoc private constructor(
     private val context: Context,
-    /** Datoteka, ki jo bere PdfRenderer: izvirnik ali začasna odklenjena kopija. */
-    private val readable: File,
-    private val temporary: Boolean,
+    private val file: File,
+    private val password: String?,
     private val fd: ParcelFileDescriptor,
     private val renderer: PdfRenderer,
     val pages: List<PdfPageSize>,
@@ -70,7 +69,7 @@ class PdfDoc private constructor(
     private suspend fun <T> withText(block: suspend (PDDocument) -> T): T = withContext(Dispatchers.IO) {
         textMutex.withLock {
             if (closed) throw IOException("Dokument je zaprt")
-            val d = box ?: loadBox(context, readable, null).also { box = it }
+            val d = box ?: loadBox(context, file, password).also { box = it }
             block(d)
         }
     }
@@ -129,7 +128,6 @@ class PdfDoc private constructor(
             runCatching { fd.close() }
         }
         textMutex.withLock { runCatching { box?.close() }; box = null }
-        if (temporary) readable.delete()
     }
 
     companion object {
@@ -139,8 +137,11 @@ class PdfDoc private constructor(
             if (!ready) { PDFBoxResourceLoader.init(context.applicationContext); ready = true }
         }
 
+        /** Začasne datoteke; ob zagonu aplikacije se mapa pobriše. */
+        fun tempDir(context: Context) = File(context.cacheDir, "pdf").apply { mkdirs() }
+
         fun memory(context: Context): MemoryUsageSetting =
-            MemoryUsageSetting.setupMixed(16L * 1024 * 1024).setTempDir(context.cacheDir)
+            MemoryUsageSetting.setupMixed(16L * 1024 * 1024).setTempDir(tempDir(context))
 
         internal fun loadBox(context: Context, file: File, password: String?): PDDocument {
             init(context)
@@ -152,21 +153,20 @@ class PdfDoc private constructor(
             if (file.length() == 0L) throw IOException("Datoteka je prazna (0 B) – prenos verjetno ni uspel")
             if (password == null) {
                 try {
-                    return@withContext create(context, file, false)
+                    return@withContext create(context, file, file, null)
                 } catch (e: SecurityException) {
                     // Sistemski izrisovalnik ne zna odkleniti dokumenta.
                 } catch (e: IOException) {
                     // Poškodovan dokument: poskusimo ga popraviti spodaj.
                 }
             }
-            val tmp = File.createTempFile("pdf", ".pdf", File(context.cacheDir, "pdf").apply { mkdirs() })
-            var ok = false
+            val tmp = File.createTempFile("pdf", ".pdf", tempDir(context))
             try {
                 loadBox(context, file, password).use { d ->
                     d.isAllSecurityToBeRemoved = true
                     d.save(tmp)
                 }
-                create(context, tmp, true).also { ok = true }
+                create(context, tmp, file, password)
             } catch (e: InvalidPasswordException) {
                 throw PdfPasswordException(password != null)
             } catch (e: SecurityException) {
@@ -174,7 +174,8 @@ class PdfDoc private constructor(
             } catch (e: IOException) {
                 throw IOException(if (looksLikePdf(file)) "Dokument PDF je poškodovan ali nepopoln" else "Datoteka ni pravi dokument PDF", e)
             } finally {
-                if (!ok) tmp.delete()
+                // Odklenjena kopija ne sme ostati na disku. PdfRenderer jo bere naprej prek odprtega deskriptorja.
+                tmp.delete()
             }
         }
 
@@ -183,8 +184,9 @@ class PdfDoc private constructor(
             n > 0 && String(b, 0, n, Charsets.ISO_8859_1).contains("%PDF-")
         }
 
-        private fun create(context: Context, file: File, temporary: Boolean): PdfDoc {
-            val fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        /** [readable] bere PdfRenderer: izvirnik ali začasna odklenjena kopija. */
+        private fun create(context: Context, readable: File, file: File, password: String?): PdfDoc {
+            val fd = ParcelFileDescriptor.open(readable, ParcelFileDescriptor.MODE_READ_ONLY)
             var renderer: PdfRenderer? = null
             try {
                 renderer = PdfRenderer(fd)
@@ -192,7 +194,7 @@ class PdfDoc private constructor(
                 val pages = (0 until renderer.pageCount).map { i ->
                     renderer.openPage(i).use { PdfPageSize(it.width.coerceAtLeast(1), it.height.coerceAtLeast(1)) }
                 }
-                return PdfDoc(context.applicationContext, file, temporary, fd, renderer, pages)
+                return PdfDoc(context.applicationContext, file, password, fd, renderer, pages)
             } catch (e: Throwable) {
                 runCatching { renderer?.close() }
                 runCatching { fd.close() }

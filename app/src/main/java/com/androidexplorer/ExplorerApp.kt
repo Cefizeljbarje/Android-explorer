@@ -17,6 +17,7 @@ import com.androidexplorer.fs.TaskManager
 import com.androidexplorer.fs.TrashManager
 import com.androidexplorer.util.ApkIconFetcher
 import com.androidexplorer.util.PdfThumbFetcher
+import java.io.File
 
 class ExplorerApp : Application(), ImageLoaderFactory {
     lateinit var settings: SettingsStore
@@ -27,6 +28,8 @@ class ExplorerApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        // Ostanki začasnih kopij, če je sistem aplikacijo ustavil med odpiranjem dokumenta.
+        File(cacheDir, "pdf").deleteRecursively()
         settings = SettingsStore(this)
         connections = ConnectionStore(this)
         bookmarks = BookmarkStore(this)

@@ -77,8 +77,14 @@ class PdfDeviceTest {
         for ((pw, wrong) in listOf(null to false, "x" to true)) try {
             PdfDoc.open(ctx, locked, pw); fail()
         } catch (e: PdfPasswordException) { assertEquals(wrong, e.wrong) }
-        PdfDoc.open(ctx, locked, "geslo").run { assertTrue(render(0, 300f, w = 300, h = 424)!!.hasInk()); close() }
-        assertEquals("začasna kopija ostane", 0, File(ctx.cacheDir, "pdf").list().orEmpty().size)
+        PdfDoc.open(ctx, locked, "geslo").run {
+            // Odklenjene kopije ni na disku niti med branjem, če bi sistem aplikacijo ustavil.
+            assertEquals(emptyList<String>(), File(ctx.cacheDir, "pdf").list().orEmpty().toList())
+            assertTrue(render(0, 300f, w = 300, h = 424)!!.hasInk())
+            assertTrue(pageText(0).contains("Čop stran 1"))
+            close()
+        }
+        assertEquals(emptyList<String>(), File(ctx.cacheDir, "pdf").list().orEmpty().toList())
     }
 
     @Test fun damagedAndFake() = runBlocking {
