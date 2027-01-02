@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Unarchive
@@ -108,6 +109,9 @@ import com.androidexplorer.fs.FileKind
 import com.androidexplorer.fs.LocalSource
 import com.androidexplorer.fs.MimeUtil
 import com.androidexplorer.fs.VFile
+import com.androidexplorer.ui.BatchRenameDialog
+import com.androidexplorer.ui.BrowserState
+import com.androidexplorer.ui.CompressDialog
 import com.androidexplorer.ui.ConfirmDialog
 import com.androidexplorer.ui.MainViewModel
 import com.androidexplorer.ui.NameDialog
@@ -126,6 +130,9 @@ internal sealed interface BDialog {
     data class Rename(val f: VFile) : BDialog
     data class Delete(val items: List<VFile>) : BDialog
     data class Compress(val items: List<VFile>) : BDialog
+    data class BatchRename(val items: List<VFile>) : BDialog
+    data class MergePdf(val items: List<VFile>) : BDialog
+    data class ImagesPdf(val items: List<VFile>) : BDialog
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -172,9 +179,8 @@ fun BrowserScreen(vm: MainViewModel, taskPanel: @Composable () -> Unit) {
                                         MenuItem("Lastnosti", Icons.Filled.Info) { selMenu = false; vm.showProperties(single); vm.clearSelection() }
                                         if (!single.isDirectory) MenuItem("Odpri z …", Icons.AutoMirrored.Filled.OpenInNew) { selMenu = false; vm.clearSelection(); vm.openFile(single, true) }
                                     }
+                                    SelectionTools(vm, s, selected, close = { selMenu = false }) { dialog = it }
                                     if (selected.none { it.isDirectory }) MenuItem("Deli", Icons.Filled.Share) { selMenu = false; vm.share(selected) }
-                                    if (selected.all { it.source == LocalSource.ID } && s.location?.sourceId == LocalSource.ID)
-                                        MenuItem("Stisni (ZIP)", Icons.Filled.Archive) { selMenu = false; dialog = BDialog.Compress(selected) }
                                     if (selected.any { it.source != LocalSource.ID })
                                         MenuItem("Prenesi v Prenosi", Icons.Filled.Download) { selMenu = false; vm.downloadToLocal(selected) }
                                     if (single != null && single.source == LocalSource.ID)
@@ -195,6 +201,7 @@ fun BrowserScreen(vm: MainViewModel, taskPanel: @Composable () -> Unit) {
                             }
                         },
                         actions = {
+                            if (vm.isArchiveLocation(s.location)) IconButton(onClick = vm::extractOpened) { Icon(Icons.Filled.Unarchive, "Razširi vse") }
                             IconButton(onClick = vm::startSearch) { Icon(Icons.Filled.Search, "Iskanje") }
                             IconButton(onClick = vm::toggleBookmark) {
                                 Icon(if (s.bookmarked) Icons.Filled.Star else Icons.Filled.StarBorder,
@@ -294,10 +301,30 @@ internal fun BrowserDialogs(vm: MainViewModel, settings: AppSettings, dialog: BD
                 },
             onDismiss = { setDialog(null) },
         ) { vm.delete(d.items); setDialog(null) }
-        is BDialog.Compress -> NameDialog("Stisni v ZIP", (if (d.items.size == 1) d.items[0].name.substringBeforeLast('.') else "arhiv") + ".zip",
-            "Stisni", selectBaseName = true, onDismiss = { setDialog(null) }) { vm.compress(d.items, it); setDialog(null) }
+        is BDialog.Compress -> CompressDialog(d.items.singleOrNull()?.let { if (it.isDirectory) it.name else it.name.substringBeforeLast('.') } ?: "arhiv",
+            onDismiss = { setDialog(null) }) { name, format, pw, level -> vm.compress(d.items, name, format, pw, level); setDialog(null) }
+        is BDialog.BatchRename -> {
+            val all by vm.state.collectAsState()
+            val keys = remember(d) { d.items.map { it.key }.toSet() }
+            BatchRenameDialog(d.items, all.files.filter { it.key !in keys }.map { it.name }.toSet(), onDismiss = { setDialog(null) }) { vm.batchRename(d.items, it); setDialog(null) }
+        }
+        is BDialog.MergePdf -> NameDialog("Združi ${d.items.size} PDF", "zdruzeno.pdf", "Združi", selectBaseName = true, onDismiss = { setDialog(null) }) { vm.pdfMerge(d.items, it); setDialog(null) }
+        is BDialog.ImagesPdf -> NameDialog("PDF iz slik", "slike.pdf", "Ustvari", selectBaseName = true, onDismiss = { setDialog(null) }) { vm.imagesToPdf(d.items, it); setDialog(null) }
         null -> {}
     }
+}
+
+/** Orodja za izbrane datoteke, skupna enojnemu in razdeljenemu pogledu. */
+@Composable
+internal fun SelectionTools(vm: MainViewModel, s: BrowserState, selected: List<VFile>, close: () -> Unit, open: (BDialog) -> Unit) {
+    if (selected.isEmpty()) return
+    val local = selected.all { it.source == LocalSource.ID }
+    val kinds = selected.map { MimeUtil.kindOf(it) }.toSet()
+    if (selected.size > 1 && !s.readOnly) MenuItem("Preimenuj vse …", Icons.Filled.DriveFileRenameOutline) { close(); open(BDialog.BatchRename(selected)) }
+    if (local && FileKind.ARCHIVE in kinds) MenuItem("Razširi", Icons.Filled.Unarchive) { close(); vm.extractAll(selected) }
+    if (local) MenuItem("Stisni …", Icons.Filled.Archive) { close(); open(BDialog.Compress(selected)) }
+    if (local && selected.size > 1 && kinds == setOf(FileKind.PDF)) MenuItem("Združi PDF", Icons.Filled.PictureAsPdf) { close(); open(BDialog.MergePdf(selected)) }
+    if (local && kinds == setOf(FileKind.IMAGE)) MenuItem("Ustvari PDF", Icons.Filled.PictureAsPdf) { close(); open(BDialog.ImagesPdf(selected)) }
 }
 
 @Composable
@@ -315,15 +342,15 @@ internal fun ItemMenu(
     if (f.isDirectory) MenuItem("Odpri", Icons.Filled.FolderOpen) { close(); vm.onClick(f) }
     else MenuItem("Odpri z …", Icons.AutoMirrored.Filled.OpenInNew) { close(); vm.openFile(f, true) }
     if (readOnly && f.parent != null) MenuItem("Pokaži v mapi", Icons.Filled.FolderOpen) { close(); vm.openLocationOf(f) }
-    MenuItem("Kopiraj", Icons.Filled.ContentCopy) { close(); vm.toggleSelect(f); vm.copySelection(false) }
+    MenuItem("Kopiraj", Icons.Filled.ContentCopy) { close(); vm.copyItems(listOf(f), false) }
     if (canWrite) {
-        MenuItem("Izreži", Icons.Filled.ContentCut) { close(); vm.toggleSelect(f); vm.copySelection(true) }
+        MenuItem("Izreži", Icons.Filled.ContentCut) { close(); vm.copyItems(listOf(f), true) }
         MenuItem("Preimenuj", Icons.Filled.DriveFileRenameOutline) { close(); onRename() }
         MenuItem("Izbriši", Icons.Filled.Delete) { close(); onDelete() }
     }
     if (!f.isDirectory) MenuItem("Deli", Icons.Filled.Share) { close(); vm.share(listOf(f)) }
-    if (local && f.extension == "zip") MenuItem("Razširi sem", Icons.Filled.Unarchive) { close(); vm.extract(f) }
-    if (local && !readOnly) MenuItem("Stisni (ZIP)", Icons.Filled.Archive) { close(); onCompress() }
+    if (local && vm.isArchive(f)) MenuItem("Razširi sem", Icons.Filled.Unarchive) { close(); vm.extract(f) }
+    if (local) MenuItem("Stisni …", Icons.Filled.Archive) { close(); onCompress() }
     if (!local) MenuItem("Prenesi v Prenosi", Icons.Filled.Download) { close(); vm.downloadToLocal(listOf(f)) }
     HorizontalDivider()
     MenuItem("Lastnosti", Icons.Filled.Info) { close(); vm.showProperties(f) }
@@ -371,6 +398,8 @@ internal fun Breadcrumbs(crumbs: List<com.androidexplorer.fs.Crumb>, onClick: (S
     }
 }
 
+private val thumbKinds = setOf(FileKind.IMAGE, FileKind.VIDEO, FileKind.PDF, FileKind.APK)
+
 @Composable
 internal fun FileThumb(f: VFile, settings: AppSettings, size: Int, selected: Boolean) {
     val kind = MimeUtil.kindOf(f)
@@ -379,7 +408,7 @@ internal fun FileThumb(f: VFile, settings: AppSettings, size: Int, selected: Boo
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
                 Icon(Icons.Filled.CheckCircle, null, tint = MaterialTheme.colorScheme.onPrimary)
             }
-        } else if (settings.showThumbnails && f.source == LocalSource.ID && (kind == FileKind.IMAGE || kind == FileKind.VIDEO)) {
+        } else if (settings.showThumbnails && f.source == LocalSource.ID && kind in thumbKinds) {
             Box(Modifier.fillMaxSize().background(kind.tint().copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
                 Icon(kind.icon(), null, tint = kind.tint())
                 AsyncImage(model = File(f.path), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())

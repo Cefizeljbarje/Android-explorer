@@ -3,6 +3,9 @@ package com.androidexplorer.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -42,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import com.androidexplorer.fs.VFile
 import com.androidexplorer.ui.ConfirmDialog
 import com.androidexplorer.ui.MainViewModel
+import com.androidexplorer.util.DecodedText
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -49,6 +53,10 @@ import kotlinx.coroutines.launch
 fun EditorScreen(vm: MainViewModel, file: VFile) {
     var text by remember { mutableStateOf<String?>(null) }
     var original by remember { mutableStateOf("") }
+    var source by remember { mutableStateOf<DecodedText?>(null) }
+    // Velikih datotek polje za vnos ne zmore tekoče; prikažemo jih po vrsticah, samo za branje.
+    val lines = remember(source) { source?.text?.takeIf { it.length > 300_000 }?.lines() }
+    val canEdit = lines == null && !vm.isReadOnly(file)
     var error by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf(false) }
     var wrap by remember { mutableStateOf(true) }
@@ -60,7 +68,7 @@ fun EditorScreen(vm: MainViewModel, file: VFile) {
 
     LaunchedEffect(file.key) {
         runCatching { vm.loadText(file) }
-            .onSuccess { text = it; original = it }
+            .onSuccess { source = it; text = it.text; original = it.text }
             .onFailure { error = it.message }
     }
     BackHandler { if (dirty) askDiscard = true else vm.closeOverlay() }
@@ -69,16 +77,28 @@ fun EditorScreen(vm: MainViewModel, file: VFile) {
         topBar = {
             TopAppBar(
                 navigationIcon = { IconButton(onClick = { if (dirty) askDiscard = true else vm.closeOverlay() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Nazaj") } },
-                title = { Text((if (dirty) "• " else "") + file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = {
+                    Column {
+                        Text((if (dirty) "• " else "") + file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                        source?.let { Text(it.label + if (canEdit) "" else " · samo za branje", style = MaterialTheme.typography.labelSmall) }
+                    }
+                },
                 actions = {
                     IconButton(onClick = { fontSize = (fontSize - 2).coerceAtLeast(8) }) { Icon(Icons.Filled.TextDecrease, "Manjša pisava") }
                     IconButton(onClick = { fontSize = (fontSize + 2).coerceAtMost(32) }) { Icon(Icons.Filled.TextIncrease, "Večja pisava") }
                     IconButton(onClick = { wrap = !wrap }) { Icon(Icons.AutoMirrored.Filled.WrapText, "Prelom vrstic") }
-                    if (!editing) IconButton(onClick = { editing = true }) { Icon(Icons.Filled.Edit, "Uredi") }
+                    if (!canEdit) Unit
+                    else if (!editing) IconButton(onClick = { editing = true }) { Icon(Icons.Filled.Edit, "Uredi") }
                     else IconButton(enabled = dirty && !saving, onClick = {
                         saving = true
                         scope.launch {
-                            if (vm.saveText(file, text ?: "")) original = text ?: ""
+                            val saved = text ?: ""
+                            source?.let { src ->
+                                vm.saveText(file, saved, src)?.let { cs ->
+                                    original = saved
+                                    if (cs != src.charset) source = DecodedText(src.text, cs, ByteArray(0))
+                                }
+                            }
                             saving = false
                         }
                     }) { Icon(Icons.Filled.Save, "Shrani") }
@@ -90,6 +110,12 @@ fun EditorScreen(vm: MainViewModel, file: VFile) {
             when {
                 error != null -> Text("Napaka: $error", Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.error)
                 text == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
+                lines != null -> SelectionContainer {
+                    val h = rememberScrollState()
+                    LazyColumn((if (wrap) Modifier else Modifier.horizontalScroll(h)).fillMaxSize().padding(horizontal = 12.dp)) {
+                        items(lines.size) { Text(lines[it], fontFamily = FontFamily.Monospace, fontSize = fontSize.sp, softWrap = wrap) }
+                    }
+                }
                 else -> {
                     val v = rememberScrollState()
                     val h = rememberScrollState()

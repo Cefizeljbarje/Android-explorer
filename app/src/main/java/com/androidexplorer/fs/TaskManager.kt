@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.coroutineContext
 
@@ -36,7 +37,7 @@ data class TaskState(
 class TaskManager(private val registry: SourceRegistry) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val ids = AtomicInteger(1)
-    private val jobs = HashMap<Int, Job>()
+    private val jobs = ConcurrentHashMap<Int, Job>()
     private val _tasks = MutableStateFlow<List<TaskState>>(emptyList())
     val tasks: StateFlow<List<TaskState>> = _tasks.asStateFlow()
     private val _completed = MutableSharedFlow<TaskState>(extraBufferCapacity = 8)
@@ -57,16 +58,18 @@ class TaskManager(private val registry: SourceRegistry) {
         val id = ids.getAndIncrement()
         _tasks.update { it + TaskState(id, title) }
         val job = scope.launch {
-            val ts = TaskScope(id)
+            val ts = TaskScope(id, coroutineContext[Job]!!)
             try {
                 ts.block()
+                ts.flushBytes()
                 set(id) { it.copy(finished = true, current = "Končano") }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 set(id) { it.copy(finished = true, error = e.message ?: e.javaClass.simpleName) }
             } finally {
-                _tasks.value.firstOrNull { it.id == id }?.let { _completed.tryEmit(it) }
+                // Tudi po preklicu je treba osvežiti seznam.
+                _completed.tryEmit(_tasks.value.firstOrNull { it.id == id } ?: TaskState(id, title, finished = true))
                 jobs.remove(id)
             }
             val final = _tasks.value.firstOrNull { it.id == id }
@@ -79,11 +82,25 @@ class TaskManager(private val registry: SourceRegistry) {
         return id
     }
 
-    inner class TaskScope(val id: Int) {
-        fun status(text: String) = set(id) { it.copy(current = text) }
-        fun addBytes(n: Long) = set(id) { it.copy(bytesDone = it.bytesDone + n) }
+    inner class TaskScope(val id: Int, private val job: Job) {
+        private var pending = 0L
+        private var lastReport = 0L
+
+        /** Kopiranje teče v blokirajočih zankah, zato preklic preverimo ob vsakem sporočilu o napredku. */
+        private fun checkCancelled() { if (!job.isActive) throw CancellationException("Preklicano") }
+
+        fun status(text: String) { checkCancelled(); set(id) { it.copy(current = text) } }
+        fun addBytes(n: Long) {
+            checkCancelled()
+            pending += n
+            val now = System.nanoTime()
+            if (now - lastReport < 80_000_000L) return
+            lastReport = now
+            flushBytes()
+        }
+        fun flushBytes() { val p = pending; pending = 0; if (p != 0L) set(id) { it.copy(bytesDone = it.bytesDone + p) } }
         fun totals(bytes: Long, files: Int) = set(id) { it.copy(bytesTotal = bytes, filesTotal = files) }
-        fun fileDone() = set(id) { it.copy(filesDone = it.filesDone + 1) }
+        fun fileDone() { flushBytes(); set(id) { it.copy(filesDone = it.filesDone + 1) } }
     }
 
     // ---------------------------------------------------------------- kopiranje
@@ -97,9 +114,9 @@ class TaskManager(private val registry: SourceRegistry) {
         }
     }
 
-    private fun uniqueName(name: String, existing: Set<String>): String {
+    fun uniqueName(name: String, existing: Set<String>): String {
         if (name !in existing) return name
-        val dot = name.lastIndexOf('.')
+        val dot = name.lastIndexOf(".tar.", ignoreCase = true).takeIf { it > 0 } ?: name.lastIndexOf('.')
         val base = if (dot > 0) name.substring(0, dot) else name
         val ext = if (dot > 0) name.substring(dot) else ""
         var i = 1
@@ -117,6 +134,14 @@ class TaskManager(private val registry: SourceRegistry) {
             val acc = LongArray(2)
             for (it in items) measure(registry.get(it.source), it, acc)
             totals(acc[0], acc[1].toInt())
+            // Iz arhiva razširimo vse naenkrat: pri strnjenih arhivih bi bilo branje po datotekah zelo počasno.
+            val arc = items.map { it.source }.distinct().singleOrNull()?.let { registry.get(it) } as? ArchiveSource
+            if (arc != null && dst is LocalSource) {
+                val taken = dst.list(destPath).map { it.name }.toMutableSet()
+                val names = items.associate { it.path to uniqueName(it.name, taken).also { n -> taken += n } }
+                arc.extractMany(names, File(destPath), onFile = { status(it); fileDone() }, onBytes = ::addBytes)
+                return@run
+            }
             for (item in items) {
                 if (item.source == destSourceId && item.isDirectory &&
                     (destPath == item.path || destPath.startsWith(item.path.trimEnd('/') + "/"))) {
@@ -154,7 +179,8 @@ class TaskManager(private val registry: SourceRegistry) {
                 addBytes(item.size)
             } else {
                 src.openInput(item).use { input ->
-                    dst.upload(destParent, name, input, item.size) { n -> addBytes(n) }
+                    val done = dst.upload(destParent, name, input, item.size) { n -> addBytes(n) }
+                    if (dst is LocalSource && item.modified > 0) File(done.path).setLastModified(item.modified)
                 }
             }
             fileDone()
@@ -167,22 +193,42 @@ class TaskManager(private val registry: SourceRegistry) {
         if (src is LocalSource) src.deletePermanently(item) else src.delete(item)
     }
 
-    // ------------------------------------------------------------- ZIP opravila
+    // ---------------------------------------------------------------- arhivi in PDF
 
-    fun compress(files: List<VFile>, destDir: String, zipName: String) = run("Stiskanje: $zipName") {
-        val list = files.map { File(it.path) }
-        var total = 0L
-        list.forEach { total += if (it.isDirectory) it.totalSize().first else it.length() }
-        totals(total, 0)
-        ArchiveUtil.zip(list, File(destDir, zipName)) { status(it) }
+    fun compress(files: List<VFile>, destDir: String, name: String, format: ArchiveFormat, password: String?, level: ArchiveLevel) =
+        run("Stiskanje: $name") {
+            val list = files.map { File(it.path) }
+            totals(list.sumOf { if (it.isDirectory) it.totalSize().first else it.length() }, 0)
+            ArchiveUtil.create(list, freeFile(destDir, name), format, password, level, { status(it) }, ::addBytes)
+        }
+
+    /** Razširi arhiv v novo mapo z imenom arhiva. */
+    fun extract(file: VFile, destDir: String, password: String?) = run("Razširjanje: ${file.name}") {
+        status("Berem arhiv …")
+        val arc = File(file.path)
+        val entries = ArchiveUtil.list(arc, password)
+        val files = entries.filter { !it.isDirectory }
+        // Posamezno stisnjena datoteka (npr. dnevnik.gz) nima znane velikosti.
+        totals(files.sumOf { it.size }, files.size)
+        val target = freeFile(destDir, archiveBaseName(file.name))
+        var ok = false
+        try {
+            ArchiveUtil.extract(arc, target, password, onFile = { status(it); fileDone() }, onBytes = ::addBytes)
+            ok = true
+        } finally {
+            // Po napaki ne pusti prazne mape; že razširjene datoteke ostanejo.
+            if (!ok) target.walkBottomUp().forEach { if (it.isDirectory) it.delete() }
+        }
     }
 
-    fun extract(zip: VFile, destDir: String) = run("Razširjanje: ${zip.name}") {
-        val folder = File(destDir, zip.name.substringBeforeLast('.'))
-        var target = folder
-        var i = 1
-        while (target.exists()) target = File(destDir, "${folder.name} (${i++})")
-        ArchiveUtil.unzip(File(zip.path), target) { status(it) }
+    /** Opravilo, ki ustvari eno lokalno datoteko. */
+    fun produce(title: String, destDir: String, name: String, block: TaskScope.(File) -> Unit) = run(title) {
+        block(freeFile(destDir, name))
+    }
+
+    private fun freeFile(dir: String, name: String): File {
+        val existing = File(dir).list()?.toSet().orEmpty()
+        return File(dir, uniqueName(name, existing))
     }
 
     fun delete(items: List<VFile>) = run(if (items.size == 1) "Brisanje: ${items[0].name}" else "Brisanje ${items.size} elementov") {
@@ -195,3 +241,7 @@ class TaskManager(private val registry: SourceRegistry) {
         }
     }
 }
+
+/** Ime brez arhivske končnice: "a.tar.gz" → "a", "b.part1.rar" → "b", "c.7z.001" → "c". */
+internal fun archiveBaseName(name: String): String =
+    name.replace(Regex("(\\.tar\\.[^.]+|\\.part\\d+\\.rar|\\.(7z|zip)\\.\\d{3}|\\.[^.]+)$", RegexOption.IGNORE_CASE), "").ifEmpty { name + "_razširjeno" }

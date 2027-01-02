@@ -1,16 +1,29 @@
 package com.androidexplorer.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import com.androidexplorer.fs.RenameRule
+import com.androidexplorer.fs.BatchRename
+import com.androidexplorer.fs.ArchiveLevel
+import com.androidexplorer.fs.ArchiveFormat
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.FilterChip
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
@@ -190,26 +203,95 @@ fun BusyDialog(message: String, onCancel: () -> Unit) {
 }
 
 @Composable
-fun ArchiveDialog(file: VFile, entries: List<Pair<String, Long>>, onExtract: () -> Unit, onOpenExternal: () -> Unit, onDismiss: () -> Unit) {
+fun PasswordDialog(name: String, wrong: Boolean, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+    var value by remember { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(file.name) },
+        title = { Text("Zaščiteno z geslom") },
         text = {
             Column {
-                Text("${entries.size} vnosov · ${formatSize(entries.sumOf { it.second.coerceAtLeast(0) })} nestisnjeno", style = MaterialTheme.typography.bodySmall)
+                Text(name, style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(8.dp))
-                LazyColumn(Modifier.heightIn(max = 300.dp)) {
-                    items(entries.take(500)) { (n, s) ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(n, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1)
-                            if (!n.endsWith("/")) Text(formatSize(s.coerceAtLeast(0)), style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
+                PasswordField(value, { value = it }, "Geslo", if (wrong) "Geslo ni pravilno" else null, Modifier.focusRequester(focus)) { if (value.isNotEmpty()) onConfirm(value) }
             }
         },
-        confirmButton = { TextButton(onClick = onExtract) { Text("Razširi sem") } },
-        dismissButton = { TextButton(onClick = onOpenExternal) { Text("Odpri z …") } },
+        confirmButton = { TextButton(enabled = value.isNotEmpty(), onClick = { onConfirm(value) }) { Text("Odpri") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Prekliči") } },
+    )
+    LaunchedEffect(Unit) { focus.requestFocus() }
+}
+
+@Composable
+private fun PasswordField(value: String, onChange: (String) -> Unit, label: String, error: String?, modifier: Modifier = Modifier, onDone: () -> Unit = {}) {
+    var show by remember { mutableStateOf(false) }
+    OutlinedTextField(
+        value, onChange, singleLine = true, label = { Text(label) }, isError = error != null, supportingText = error?.let { { Text(it) } },
+        visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { onDone() }),
+        trailingIcon = { IconButton(onClick = { show = !show }) { Icon(if (show) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, if (show) "Skrij geslo" else "Pokaži geslo") } },
+        modifier = modifier.fillMaxWidth(),
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun CompressDialog(initial: String, onDismiss: () -> Unit, onConfirm: (String, ArchiveFormat, String?, ArchiveLevel) -> Unit) {
+    var name by remember { mutableStateOf(initial) }
+    var format by remember { mutableStateOf(ArchiveFormat.ZIP) }
+    var level by remember { mutableStateOf(ArchiveLevel.NORMAL) }
+    var password by remember { mutableStateOf("") }
+    val bad = invalidChars.containsMatchIn(name)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Stisni v arhiv") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(name, { name = it }, singleLine = true, label = { Text("Ime") }, suffix = { Text(format.ext) }, isError = bad,
+                    supportingText = if (bad) ({ Text("Ime vsebuje nedovoljene znake") }) else null, modifier = Modifier.fillMaxWidth())
+                Text("Oblika", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ArchiveFormat.entries.forEach { f -> FilterChip(format == f, { format = f }, { Text(f.label) }) }
+                }
+                Text("Stiskanje", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ArchiveLevel.entries.forEach { l -> FilterChip(level == l, { level = l }, { Text(l.label) }) }
+                }
+                if (format.password) PasswordField(password, { password = it }, "Geslo (neobvezno, AES-256)", null, Modifier.padding(top = 8.dp))
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = name.isNotBlank() && !bad, onClick = { onConfirm(name.trim(), format, password.takeIf { it.isNotEmpty() && format.password }, level) }) { Text("Stisni") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Prekliči") } },
+    )
+}
+
+@Composable
+fun BatchRenameDialog(files: List<VFile>, siblings: Set<String>, onDismiss: () -> Unit, onConfirm: (List<String>) -> Unit) {
+    var rule by remember { mutableStateOf(RenameRule()) }
+    val names = BatchRename.names(files, rule)
+    val problem = BatchRename.problem(files, names, siblings)
+    val changed = files.indices.any { files[it].name != names[it] }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Preimenuj ${files.size} elementov") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(rule.pattern, { rule = rule.copy(pattern = it) }, singleLine = true, label = { Text("Vzorec") },
+                    supportingText = { Text("{ime} ime, {n} zaporedna številka, {datum} datum") }, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(rule.find, { rule = rule.copy(find = it) }, singleLine = true, label = { Text("Najdi") }, modifier = Modifier.weight(1f))
+                    OutlinedTextField(rule.replace, { rule = rule.copy(replace = it) }, singleLine = true, label = { Text("Zamenjaj") }, modifier = Modifier.weight(1f))
+                }
+                Text("Predogled", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 12.dp))
+                files.zip(names).take(5).forEach { (f, n) -> Text("${f.name} → $n", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 2.dp)) }
+                if (files.size > 5) Text("in še ${files.size - 5} …", style = MaterialTheme.typography.bodySmall)
+                if (problem != null) Text(problem, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp))
+            }
+        },
+        confirmButton = { TextButton(enabled = problem == null && changed, onClick = { onConfirm(names) }) { Text("Preimenuj") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Prekliči") } },
     )
 }
 

@@ -46,20 +46,22 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import com.androidexplorer.fs.VFile
-import com.androidexplorer.ui.ArchiveDialog
 import com.androidexplorer.ui.BusyDialog
 import com.androidexplorer.ui.MainViewModel
 import com.androidexplorer.ui.Overlay
+import com.androidexplorer.ui.PasswordDialog
 import com.androidexplorer.ui.PropertiesDialog
 import com.androidexplorer.ui.TaskCard
 import com.androidexplorer.ui.UiEvent
 import com.androidexplorer.ui.UpdateDialog
 import com.androidexplorer.ui.screens.BrowserScreen
+import com.androidexplorer.ui.screens.DocumentScreen
 import com.androidexplorer.ui.screens.DualScreen
 import com.androidexplorer.ui.screens.EditorScreen
 import com.androidexplorer.ui.screens.HomeScreen
 import com.androidexplorer.ui.screens.ImageViewerScreen
+import com.androidexplorer.ui.screens.PdfScreen
+import com.androidexplorer.ui.screens.PlayerScreen
 import com.androidexplorer.ui.screens.SettingsScreen
 import com.androidexplorer.ui.screens.StorageScreen
 import com.androidexplorer.ui.screens.TrashScreen
@@ -69,6 +71,8 @@ import com.androidexplorer.util.FileOpener
 class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
     private var permissionGranted by mutableStateOf(false)
+    /** Aplikacijo je odprla druga aplikacija z datoteko; po zaprtju datoteke se vrnemo vanjo. */
+    private var external by mutableStateOf(false)
 
     private val authLauncher = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
         if (res.resultCode == RESULT_OK) vm.onDriveAuthResult(res.data)
@@ -104,15 +108,28 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         permissionGranted = hasStoragePermission()
+        external = intent?.action == Intent.ACTION_VIEW && intent?.data != null
+        if (savedInstanceState == null) handleView(intent)
         setContent {
             val settings by vm.settings.collectAsState()
             ExplorerTheme(settings.theme, settings.dynamicColor) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    if (!permissionGranted) PermissionScreen(::requestStoragePermission)
+                    if (!permissionGranted && !external) PermissionScreen(::requestStoragePermission)
                     else AppContent()
                 }
             }
         }
+    }
+
+    private fun handleView(intent: Intent?) {
+        val uri = intent?.data ?: return
+        if (intent.action == Intent.ACTION_VIEW) vm.openExternal(uri, intent.type)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleView(intent)
     }
 
     override fun onResume() {
@@ -135,7 +152,7 @@ class MainActivity : ComponentActivity() {
         val tasks by vm.tasks.tasks.collectAsState()
         val update by vm.update.collectAsState()
         val updateDialog by vm.updateDialog.collectAsState()
-        var archive by remember { mutableStateOf<VFile?>(null) }
+        var askPassword by remember { mutableStateOf<UiEvent.AskPassword?>(null) }
         val lifecycle = LocalLifecycleOwner.current
 
         LaunchedEffect(Unit) {
@@ -146,11 +163,17 @@ class MainActivity : ComponentActivity() {
                         is UiEvent.OpenFile -> FileOpener.open(this@MainActivity, e.file, e.mime, e.chooser)
                         is UiEvent.Share -> FileOpener.share(this@MainActivity, e.files)
                         is UiEvent.LaunchAuth -> authLauncher.launch(IntentSenderRequest.Builder(e.intent.intentSender).build())
-                        is UiEvent.AskArchive -> archive = e.file
+                        is UiEvent.AskPassword -> askPassword = e
                         is UiEvent.StartIntent -> runCatching { startActivity(e.intent) }
                     }
                 }
             }
+        }
+
+        if (external) {
+            var shown by remember { mutableStateOf(false) }
+            val showing = overlays.isNotEmpty() || state.location != null || busy != null || askPassword != null
+            LaunchedEffect(showing) { if (showing) shown = true else if (shown) finish() }
         }
 
         BackHandler(enabled = state.location != null || overlays.isNotEmpty()) { vm.back() }
@@ -168,6 +191,9 @@ class MainActivity : ComponentActivity() {
         when (val top = overlays.lastOrNull()) {
             is Overlay.Editor -> EditorScreen(vm, top.file)
             is Overlay.Images -> ImageViewerScreen(vm, top.files, top.start)
+            is Overlay.Pdf -> PdfScreen(vm, top.file, top.local)
+            is Overlay.Document -> DocumentScreen(vm, top.file, top.local)
+            is Overlay.Player -> PlayerScreen(vm, top.files, top.local, top.start)
             Overlay.Trash -> TrashScreen(vm)
             Overlay.Storage -> StorageScreen(vm)
             Overlay.Settings -> SettingsScreen(vm)
@@ -181,12 +207,11 @@ class MainActivity : ComponentActivity() {
         busy?.let { BusyDialog(it, vm::cancelBusy) }
         if (updateDialog) UpdateDialog(update, vm.updater.currentName, vm::downloadUpdate, vm::installUpdate, vm::dismissUpdate)
         props?.let { p -> PropertiesDialog(p, vm.sourceName(p.file.source), vm::computeChecksums, vm::closeProperties) }
-        archive?.let { f ->
-            val entries = remember(f.key) { vm.archiveEntries(f) }
-            ArchiveDialog(f, entries,
-                onExtract = { vm.extract(f); archive = null },
-                onOpenExternal = { archive = null; vm.openFile(f, forceExternal = true) },
-                onDismiss = { archive = null })
+        askPassword?.let { a ->
+            PasswordDialog(a.file.name, a.wrong, onDismiss = { askPassword = null }) { pw ->
+                askPassword = null
+                if (a.extractTo != null) vm.extract(a.file, a.extractTo, pw) else vm.openArchive(a.file, pw)
+            }
         }
     }
 }

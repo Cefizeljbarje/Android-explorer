@@ -5,12 +5,12 @@ import android.webkit.MimeTypeMap
 enum class FileKind { FOLDER, IMAGE, VIDEO, AUDIO, TEXT, CODE, PDF, DOC, SHEET, SLIDES, ARCHIVE, APK, OTHER }
 
 object MimeUtil {
-    private val textExt = setOf("txt", "md", "log", "csv", "ini", "conf", "cfg", "properties", "nfo", "srt", "rtf")
+    private val textExt = setOf("txt", "md", "log", "csv", "ini", "conf", "cfg", "properties", "nfo", "srt", "vtt", "tsv", "awl", "st", "diff", "patch", "m3u", "gitignore")
     private val codeExt = setOf(
         "kt", "kts", "java", "xml", "json", "yaml", "yml", "html", "htm", "css", "js", "ts", "py", "c", "h",
         "cpp", "hpp", "cs", "go", "rs", "sh", "bat", "sql", "gradle", "php", "rb", "swift", "toml", "scl", "lua"
     )
-    private val archiveExt = setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz", "jar")
+    private val archiveExt = setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz", "tbz2", "txz", "jar", "cbz", "cbr", "001")
 
     fun mimeOf(name: String): String {
         val ext = name.substringAfterLast('.', "").lowercase()
@@ -33,7 +33,7 @@ object MimeUtil {
             mime.startsWith("audio/") -> FileKind.AUDIO
             ext in codeExt -> FileKind.CODE
             ext in textExt || mime.startsWith("text/") -> FileKind.TEXT
-            ext in setOf("doc", "docx", "odt") || mime == "application/vnd.google-apps.document" -> FileKind.DOC
+            ext in setOf("doc", "docx", "odt", "rtf") || mime == "application/vnd.google-apps.document" -> FileKind.DOC
             ext in setOf("xls", "xlsx", "ods") || mime == "application/vnd.google-apps.spreadsheet" -> FileKind.SHEET
             ext in setOf("ppt", "pptx", "odp") || mime == "application/vnd.google-apps.presentation" -> FileKind.SLIDES
             else -> FileKind.OTHER
@@ -42,6 +42,10 @@ object MimeUtil {
 
     fun isEditableText(f: VFile): Boolean {
         val k = kindOf(f)
-        return (k == FileKind.TEXT || k == FileKind.CODE) && f.size < 5L * 1024 * 1024
+        return (k == FileKind.TEXT || k == FileKind.CODE) && f.size < 20L * 1024 * 1024
     }
+
+    /** Dokumenti, ki jih zna prikazati vgrajeni predogled. */
+    fun isOfficePreview(name: String): Boolean =
+        name.substringAfterLast('.', "").lowercase() in setOf("docx", "xlsx", "xlsm", "pptx", "odt", "ods", "odp")
 }

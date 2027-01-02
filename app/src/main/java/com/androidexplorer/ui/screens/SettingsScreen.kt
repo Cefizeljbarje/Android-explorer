@@ -61,15 +61,16 @@ fun SettingsScreen(vm: MainViewModel) {
             Header("Datoteke")
             SwitchRow("Prikaži skrite datoteke", s.showHidden) { v -> upd { it.copy(showHidden = v) } }
             SwitchRow("Mape najprej", s.foldersFirst) { v -> upd { it.copy(foldersFirst = v) } }
+            SwitchRow("Vgrajeni pregledovalniki", s.internalViewers, "PDF, dokumente, video in glasbo odpri v aplikaciji") { v -> upd { it.copy(internalViewers = v) } }
             SwitchRow("Uporabljaj koš", s.useTrash, "Lokalno izbrisane datoteke gredo v koš") { v -> upd { it.copy(useTrash = v) } }
             SwitchRow("Potrdi brisanje", s.confirmDelete) { v -> upd { it.copy(confirmDelete = v) } }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
             Header("Predpomnilnik")
-            val cache = File(ctx.cacheDir, "remote")
-            val size = cache.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            val caches = listOf("remote", "incoming").map { File(ctx.cacheDir, it) }
+            val size = caches.sumOf { c -> c.walkTopDown().filter { it.isFile }.sumOf { it.length() } }
             Row(Modifier.fillMaxWidth()) {
-                Text("Prenesene oddaljene datoteke: ${formatSize(size)}", Modifier.weight(1f).padding(top = 12.dp))
-                TextButton(onClick = { cache.deleteRecursively(); vm.closeOverlay() }) { Text("Počisti") }
+                Text("Začasne kopije datotek: ${formatSize(size)}", Modifier.weight(1f).padding(top = 12.dp))
+                TextButton(onClick = { caches.forEach { it.deleteRecursively() }; vm.closeOverlay() }) { Text("Počisti") }
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
             Header("Posodobitve")
@@ -96,7 +97,7 @@ fun SettingsScreen(vm: MainViewModel) {
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
             Header("O aplikaciji")
-            Text("Raziskovalec ${vm.updater.currentName} — upravitelj datotek z dostopom do Google Drive, FTP, FTPS in SFTP.",
+            Text("Raziskovalec ${vm.updater.currentName} — upravitelj datotek z dostopom do Google Drive, FTP, FTPS in SFTP, bralnikom PDF ter podporo za ZIP, RAR, 7Z in TAR.",
                 style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 24.dp))
         }
     }

@@ -21,6 +21,8 @@ data class AppSettings(
     val showThumbnails: Boolean = true,
     val dualPane: Boolean = false,
     val autoUpdate: Boolean = true,
+    /** PDF, dokumente, video in glasbo odpri v aplikaciji. */
+    val internalViewers: Boolean = true,
 )
 
 class SettingsStore(context: Context) {
@@ -42,6 +44,7 @@ class SettingsStore(context: Context) {
         showThumbnails = prefs.getBoolean("thumbs", true),
         dualPane = prefs.getBoolean("dual", false),
         autoUpdate = prefs.getBoolean("autoUpdate", true),
+        internalViewers = prefs.getBoolean("internalViewers", true),
     )
 
     fun update(f: (AppSettings) -> AppSettings) {
@@ -52,6 +55,7 @@ class SettingsStore(context: Context) {
             .putBoolean("hidden", s.showHidden).putBoolean("grid", s.grid).putBoolean("trash", s.useTrash)
             .putBoolean("confirmDelete", s.confirmDelete).putString("theme", s.theme.name)
             .putBoolean("dynamic", s.dynamicColor).putBoolean("thumbs", s.showThumbnails).putBoolean("dual", s.dualPane).putBoolean("autoUpdate", s.autoUpdate)
+            .putBoolean("internalViewers", s.internalViewers)
             .apply()
     }
 }

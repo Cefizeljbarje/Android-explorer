@@ -78,7 +78,8 @@ class LocalSource(
     override suspend fun rename(file: VFile, newName: String): VFile = withContext(Dispatchers.IO) {
         val f = File(file.path)
         val dest = File(f.parentFile, newName)
-        if (dest.exists()) throw IOException("Ime že obstaja")
+        // Sprememba velikih/malih črk: na pomnilniku Android je cilj ista datoteka.
+        if (dest.exists() && !f.name.equals(newName, ignoreCase = true)) throw IOException("Ime že obstaja")
         if (!f.renameTo(dest)) throw IOException("Preimenovanje ni uspelo")
         toVFile(dest)
     }
@@ -90,7 +91,15 @@ class LocalSource(
     override suspend fun upload(parent: String, name: String, input: InputStream, size: Long, progress: (Long) -> Unit): VFile =
         withContext(Dispatchers.IO) {
             val f = File(parent, name)
-            FileOutputStream(f).use { out -> copyStream(input, out, progress) }
+            val stream = FileOutputStream(f)
+            var ok = false
+            try {
+                stream.use { out -> copyStream(input, out, progress) }
+                ok = true
+            } finally {
+                // Nedokončane kopije po napaki ali preklicu ne pustimo.
+                if (!ok) f.delete()
+            }
             toVFile(f)
         }
 
@@ -105,15 +114,6 @@ class LocalSource(
         val dest = File(destParent, src.name)
         if (dest.exists()) return@withContext null
         if (src.renameTo(dest)) toVFile(dest) else null
-    }
-
-    override suspend fun copyWithin(file: VFile, destParent: String, newName: String): VFile? = withContext(Dispatchers.IO) {
-        val src = File(file.path)
-        if (src.isDirectory) return@withContext null
-        val dest = File(destParent, newName)
-        src.copyTo(dest, overwrite = true)
-        dest.setLastModified(src.lastModified())
-        toVFile(dest)
     }
 
     override suspend fun search(path: String, query: String, limit: Int): List<VFile> = withContext(Dispatchers.IO) {

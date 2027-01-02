@@ -14,15 +14,29 @@ Popoln upravitelj datotek za Android (Kotlin + Jetpack Compose, Material 3) z do
 - Kopiraj / izreži / prilepi, preimenuj, izbriši, nova mapa, nova datoteka
 - **Koš** z obnovo in trajnim brisanjem
 - Iskanje po mapi in podmapah
-- Stiskanje v ZIP in razširjanje ZIP (s predogledom vsebine in zaščito pred »zip slip«)
+- **Množično preimenovanje** (vzorec `{ime}`, `{n}`, `{datum}`, najdi/zamenjaj, predogled)
 - Lastnosti: velikost (tudi rekurzivno za mape), datum, dovoljenja, **MD5 / SHA-256**
 - Deljenje, »Odpri z …«, namestitev APK, kopiranje poti
-- Vgrajen **urejevalnik besedila** (monospace, prelom vrstic, velikost pisave)
+- Vgrajen **urejevalnik besedila** (monospace, prelom vrstic, velikost pisave); prepozna UTF-8, UTF-16 in Windows-1250 ter shrani v izvirnem kodiranju
 - Vgrajen **pregledovalnik slik** (listanje, povečava s prsti, dvojni dotik)
 - **Kategorije**: slike, videi, glasba, dokumenti, prenosi, arhivi, APK, nedavno, velike datoteke
 - **Zaznamki** za katerokoli mapo (tudi na Drive ali strežniku)
 - **Analiza shrambe**: graf zasedenosti po vrstah in seznam največjih datotek
 - Svetla / temna / sistemska tema, dinamične barve (Android 12+)
+
+**PDF in dokumenti**
+- Vgrajen **bralnik PDF**: povečava do 12× z ostrim izrisom, premik v vse smeri, iskanje z označenimi zadetki, skok na stran,
+  nočni način, zaščiteni dokumenti (geslo), kopiranje besedila, tiskanje, zapomni si zadnjo stran
+- Orodja: združi več PDF, izvleci strani, ustvari PDF iz slik
+- Predogled vsebine **DOCX, XLSX, PPTX, ODT, ODS, ODP** (brez izvirne postavitve)
+- Vgrajen predvajalnik videa in glasbe (seznam predvajanja iz mape, podnapisi .srt/.vtt)
+- Odpiranje datotek iz drugih aplikacij (»Odpri z Raziskovalcem«)
+
+**Arhivi**
+- Brskanje po arhivu kot po navadni mapi: predogled, iskanje in kopiranje posameznih datotek ven
+- Branje: **ZIP, RAR (tudi RAR5 in večdelni), 7Z, TAR, GZ, BZ2, XZ**, tudi z geslom (ZIP, RAR, 7Z)
+- Pisanje: **ZIP, 7Z** (po želji z geslom AES-256), **TAR.GZ, TAR.XZ**; tri stopnje stiskanja
+- Zaščita pred »zip slip«; arhivov RAR zaradi licence ni mogoče ustvarjati
 
 **Oblak in strežniki**
 - **Google Drive**: Moj Drive, Deljeno z mano, Z zvezdico, prikaz kvote; ustvarjanje map,
@@ -70,7 +84,8 @@ Odjemalčevega ID-ja ni treba vpisovati v kodo – Google ga prepozna po imenu p
 
 ```
 fs/        FileSource vmesnik in viri: LocalSource, DriveSource, FtpSource, SftpSource, CategorySource
-           TaskManager (kopiranje/premikanje med viri), TrashManager, ArchiveUtil, DriveAuth
+           TaskManager (kopiranje/premikanje med viri), TrashManager, ArchiveUtil, ArchiveSource, DriveAuth
+doc/       PdfDoc (izris, iskanje), PdfTools, OfficeReader (dokumenti v HTML)
 data/      nastavitve, strežniške povezave (šifrirano), zaznamki
 ui/        MainViewModel, zasloni (domov, brskalnik, urejevalnik, slike, koš, analiza, nastavitve)
 ```

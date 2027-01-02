@@ -57,6 +57,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -122,6 +123,7 @@ fun DualScreen(vm: MainViewModel, taskPanel: @Composable () -> Unit) {
                         fontWeight = FontWeight.SemiBold)
                 },
                 actions = {
+                    if (vm.isArchiveLocation(cur.location)) IconButton(onClick = vm::extractOpened) { Icon(Icons.Filled.Unarchive, "Razširi vse") }
                     IconButton(onClick = vm::startSearch, enabled = cur.location != null) { Icon(Icons.Filled.Search, "Iskanje") }
                     IconButton(onClick = vm::toggleBookmark, enabled = cur.location != null) {
                         Icon(if (cur.bookmarked) Icons.Filled.Star else Icons.Filled.StarBorder, "Priljubljeno")
@@ -132,6 +134,7 @@ fun DualScreen(vm: MainViewModel, taskPanel: @Composable () -> Unit) {
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             MenuItem("Izberi vse", Icons.Filled.SelectAll) { menu = false; vm.selectAll() }
                             MenuItem("Obrni izbiro", Icons.Filled.SelectAll) { menu = false; vm.invertSelection() }
+                            SelectionTools(vm, cur, selected, close = { menu = false }) { dialog = it }
                             MenuItem("Razvrsti in prikaz", Icons.Filled.Sort) { menu = false; dialog = BDialog.Sort }
                             MenuItem("Osveži obe plošči", Icons.Filled.Refresh) { menu = false; vm.panes.forEach { it.refresh() } }
                             MenuItem("Izbira vira v plošči", Icons.Filled.Home) { menu = false; vm.goHome() }

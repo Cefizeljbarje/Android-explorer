@@ -3,7 +3,10 @@ package com.androidexplorer.ui
 import com.androidexplorer.data.AppSettings
 import com.androidexplorer.data.BookmarkStore
 import com.androidexplorer.data.SortBy
+import com.androidexplorer.fs.ArchivePasswordException
+import com.androidexplorer.fs.ArchiveSource
 import com.androidexplorer.fs.AuthRequiredException
+import com.androidexplorer.fs.LocalSource
 import com.androidexplorer.fs.SourceRegistry
 import com.androidexplorer.fs.VFile
 import kotlinx.coroutines.CancellationException
@@ -25,6 +28,7 @@ class Pane(
     private val settings: StateFlow<AppSettings>,
     private val bookmarks: BookmarkStore,
     private val toast: (String) -> Unit,
+    private val onPassword: (ArchiveSource, ArchivePasswordException) -> Unit,
 ) {
     private val _state = MutableStateFlow(BrowserState())
     val state: StateFlow<BrowserState> = _state.asStateFlow()
@@ -71,6 +75,8 @@ class Pane(
         if (prev != null) {
             open(prev, pushHistory = false)
         } else {
+            val outside = aboveArchive(loc)
+            if (outside != null) { open(outside, false); return true }
             val parent = runCatching { registry.get(loc.sourceId).parentOf(loc.path) }.getOrNull()
             if (parent != null && loc.sourceId != "category") open(Location(loc.sourceId, parent), false) else goHome()
         }
@@ -79,8 +85,18 @@ class Pane(
 
     fun goUp() {
         val loc = _state.value.location ?: return
+        aboveArchive(loc)?.let { open(it); return }
         val parent = registry.get(loc.sourceId).parentOf(loc.path) ?: return goHome()
         open(Location(loc.sourceId, parent))
+    }
+
+    /** Iz korena arhiva gremo v mapo, v kateri arhiv je. */
+    private fun aboveArchive(loc: Location): Location? {
+        if (loc.path != "/") return null
+        val arc = runCatching { registry.get(loc.sourceId) }.getOrNull() as? ArchiveSource ?: return null
+        val origin = arc.origin ?: registry.local.toVFile(arc.file)
+        if (origin.source == LocalSource.ID && registry.isCached(origin.path)) return null
+        return origin.parent?.let { Location(origin.source, it) }
     }
 
     fun refresh(silent: Boolean = false) {
@@ -110,6 +126,9 @@ class Pane(
                 _state.update { it.copy(loading = false, error = e.message, authRequired = true) }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: ArchivePasswordException) {
+                _state.update { it.copy(loading = false, error = e.message) }
+                (src as? ArchiveSource)?.let { onPassword(it, e) }
             } catch (e: Throwable) {
                 if (src.isRemote) registry.invalidate(loc.sourceId)
                 _state.update {
