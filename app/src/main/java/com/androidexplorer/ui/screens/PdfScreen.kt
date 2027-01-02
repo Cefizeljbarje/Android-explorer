@@ -244,7 +244,7 @@ fun PdfScreen(vm: MainViewModel, file: VFile, local: File) {
             !askPassword -> CircularProgressIndicator(Modifier.align(Alignment.Center))
         }
     }
-    if (askPassword) PasswordDialog(file.name, wrong, onDismiss = { vm.closeOverlay() }) { pw ->
+    if (askPassword) PasswordDialog(wrong, "Dokument je zaščiten", onDismiss = { vm.closeOverlay() }) { pw ->
         askPassword = false
         // Isto geslo mora sprožiti nov poskus.
         password = if (pw == password) String(pw.toCharArray()) else pw

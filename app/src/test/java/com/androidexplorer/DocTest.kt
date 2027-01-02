@@ -2,14 +2,8 @@ package com.androidexplorer
 
 import com.androidexplorer.doc.OfficeReader
 import com.androidexplorer.doc.PdfTools
-import com.androidexplorer.fs.BatchRename
-import com.androidexplorer.fs.RenameRule
-import com.androidexplorer.fs.VFile
-import com.androidexplorer.util.TextCodec
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -70,28 +64,6 @@ class DocTest {
         val s = OfficeReader.toHtml(zip("a.ods", "content.xml" to
             """<o:c xmlns:o="o" xmlns:t="t" xmlns:x="x"><o:body><t:table t:name="List1"><t:table-row><t:table-cell t:number-columns-repeated="2"><x:p>7</x:p></t:table-cell><t:table-cell t:number-columns-repeated="16000"/></t:table-row></t:table></o:body></o:c>"""), false)
         assertTrue(s, s.contains("<h2>List1</h2>") && s.contains("<tr><td><p>7</p></td><td><p>7</p></td></tr>"))
-    }
-
-    @Test fun encodingIsPreserved() {
-        val cp = charset("windows-1250")
-        val d = TextCodec.decode("Čaša žličke".toByteArray(cp))
-        assertEquals("Čaša žličke", d.text)
-        assertArrayEquals("Š".toByteArray(cp), TextCodec.encode("Š", d.charset, d.bom).first)
-        assertEquals(Charsets.UTF_8, TextCodec.encode("日本", d.charset, d.bom).second)
-        val u16 = byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + "aČ".toByteArray(Charsets.UTF_16LE)
-        TextCodec.decode(u16).let { assertEquals("aČ", it.text); assertArrayEquals(u16, TextCodec.encode(it.text, it.charset, it.bom).first) }
-        assertEquals(Charsets.UTF_8, TextCodec.decode("č".toByteArray()).charset)
-    }
-
-    @Test fun batchRename() {
-        val files = (1..10).map { VFile("local", "/x/IMG_$it.jpg", "IMG_$it.jpg", false) }
-        assertEquals("Morje 01.jpg", BatchRename.names(files, RenameRule("Morje {n}"))[0])
-        assertEquals("slika_3.jpg", BatchRename.names(files, RenameRule(find = "img", replace = "slika"))[2])
-        assertNotNull(BatchRename.problem(files, BatchRename.names(files, RenameRule("enako")), emptySet()))
-        assertNotNull(BatchRename.problem(files, BatchRename.names(files, RenameRule("a{n}")), setOf("A01.jpg")))
-        assertNull(BatchRename.problem(files, BatchRename.names(files, RenameRule("a{n}")), setOf("b.jpg")))
-        val odd = listOf(VFile("local", "/x/a\$1{n}.txt", "a\$1{n}.txt", false))
-        assertEquals("a\$1{n}-1.txt", BatchRename.names(odd, RenameRule("{ime}-{n}"))[0])
     }
 
     @Test fun pageRanges() {

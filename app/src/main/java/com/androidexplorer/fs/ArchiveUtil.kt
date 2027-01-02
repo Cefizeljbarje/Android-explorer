@@ -45,6 +45,13 @@ import java.util.zip.GZIPOutputStream
 /** Vnos v arhivu. Pot uporablja '/' in je brez začetne ali končne poševnice. */
 data class ArcEntry(val path: String, val isDirectory: Boolean, val size: Long, val modified: Long, val encrypted: Boolean)
 
+/** Vnos za prikaz v seznamu; velikost -1 pomeni, da ni znana. */
+data class ArchiveItem(val path: String, val size: Long, val isDirectory: Boolean, val modified: Long = 0)
+
+/** Ime brez arhivske končnice: "a.tar.gz" → "a", "b.part1.rar" → "b", "c.7z.001" → "c". */
+internal fun archiveBaseName(name: String): String =
+    name.replace(Regex("(\\.tar\\.[^.]+|\\.part\\d+\\.rar|\\.(7z|zip)\\.\\d{3}|\\.[^.]+)$", RegexOption.IGNORE_CASE), "").ifEmpty { name + "_razširjeno" }
+
 /** Arhiv je zaščiten z geslom; [wrong] pove, ali je bilo podano napačno geslo. */
 class ArchivePasswordException(val wrong: Boolean) : IOException(if (wrong) "Napačno geslo" else "Arhiv je zaščiten z geslom")
 
@@ -63,7 +70,19 @@ object ArchiveUtil {
 
     private const val BUF = 128 * 1024
 
+    private val extensions = listOf(".zip", ".jar", ".apk", ".rar", ".7z", ".7z.001", ".tar", ".tgz", ".tbz2", ".txz", ".gz", ".bz2", ".xz", ".cbz", ".cbr")
+
+    fun isSupported(name: String) = extensions.any { name.endsWith(it, ignoreCase = true) }
+
+    fun baseName(name: String) = archiveBaseName(name)
+
     // ------------------------------------------------------------------ branje
+
+    fun entries(file: File, password: String? = null): List<ArchiveItem> =
+        list(file, password).map { ArchiveItem(it.path, it.size, it.isDirectory, it.modified) }
+
+    /** Ali je za branje vsebine potrebno geslo. */
+    fun needsPassword(file: File): Boolean = try { checkPassword(file, null); false } catch (e: ArchivePasswordException) { true }
 
     fun list(file: File, password: String? = null): List<ArcEntry> {
         val out = ArrayList<ArcEntry>()
@@ -106,9 +125,16 @@ object ArchiveUtil {
     private class EnoughRead : java.util.concurrent.CancellationException()
 
     /**
-     * Razširi arhiv v [dest]. [map] določi ciljno relativno pot (null = vnos preskoči).
+     * Razširi arhiv v [dest]. Če je podan [only], razširi samo te poti (mape vključno z vsebino).
+     * [strip] je predpona, ki se odstrani (trenutna mapa v predogledu arhiva).
      */
-    fun extract(file: File, dest: File, password: String?, map: (String) -> String? = { it }, onFile: (String) -> Unit = {}, onBytes: (Long) -> Unit = {}) {
+    fun extract(
+        file: File, dest: File, password: String? = null, only: Set<String>? = null, strip: String = "",
+        status: (String) -> Unit = {}, progress: (Long) -> Unit = {},
+    ) {
+        fun map(path: String): String? =
+            if (only != null && only.none { path == it || path.startsWith("$it/") }) null
+            else path.removePrefix(strip).trimStart('/').ifEmpty { null }
         dest.mkdirs()
         val dirs = ArrayList<Pair<File, Long>>()
         read(file, password, { map(it.path) != null }) { e, write ->
@@ -117,11 +143,11 @@ object ArchiveUtil {
                 out.mkdirs()
                 dirs += out to e.modified
             } else {
-                onFile(e.path)
+                status(e.path)
                 out.parentFile?.mkdirs()
                 var ok = false
                 try {
-                    FileOutputStream(out).use { fos -> BufferedOutputStream(CountingOutput(fos, onBytes), BUF).use { write(it) } }
+                    FileOutputStream(out).use { fos -> BufferedOutputStream(CountingOutput(fos, progress), BUF).use { write(it) } }
                     ok = true
                 } finally {
                     if (!ok) out.delete()
@@ -437,7 +463,7 @@ object ArchiveUtil {
         val n = stream().use { readUpTo(it, head) }
         if (isTar(head, n)) return block(TarReader { stream() })
         val name = file.name.substringBeforeLast('.').ifEmpty { file.name + ".razsirjeno" }
-        val e = ArcEntry(name, false, 0, file.lastModified(), false)
+        val e = ArcEntry(name, false, -1, file.lastModified(), false)
         return block(object : Reader {
             override fun list(add: (ArcEntry) -> Unit) = add(e)
             override fun read(want: (ArcEntry) -> Boolean, visit: (ArcEntry, (OutputStream) -> Unit) -> Unit) {
@@ -448,15 +474,16 @@ object ArchiveUtil {
 
     // ------------------------------------------------------------------ pisanje
 
-    /** Ustvari arhiv. Nedokončan arhiv se ob napaki ali preklicu izbriše. */
+    /** Ustvari arhiv. Piše v začasno datoteko, da ob prekinitvi ne ostane pokvarjen arhiv. */
     fun create(
-        files: List<File>, dest: File, format: ArchiveFormat, password: String? = null, level: ArchiveLevel = ArchiveLevel.NORMAL,
+        files: List<File>, target: File, format: ArchiveFormat, password: String? = null, level: ArchiveLevel = ArchiveLevel.NORMAL,
         onFile: (String) -> Unit = {}, onBytes: (Long) -> Unit = {},
     ) {
         val pw = password?.takeIf { it.isNotEmpty() && format.password }
+        val dest = File(target.absoluteFile.parentFile, ".${target.name}.part")
         val items = files.flatMap { f ->
             val base = f.absoluteFile.parentFile ?: f
-            f.walkTopDown().filter { it != dest }.map { it to it.relativeTo(base).invariantSeparatorsPath }
+            f.walkTopDown().filter { it.absoluteFile != dest && it.absoluteFile != target.absoluteFile }.map { it to it.relativeTo(base).invariantSeparatorsPath }
         }
         fun copy(f: File, write: (ByteArray, Int) -> Unit) = FileInputStream(f).use { input ->
             val buf = ByteArray(BUF)
@@ -520,6 +547,7 @@ object ArchiveUtil {
                     }
                 }
             }
+            if (!dest.renameTo(target)) throw IOException("Arhiva ni mogoče shraniti")
             ok = true
         } catch (e: OutOfMemoryError) {
             throw IOException("Premalo pomnilnika; izberite nižjo stopnjo stiskanja ali ZIP", e)

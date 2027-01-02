@@ -107,10 +107,10 @@ class ArchiveTest {
             assertFalse(arc.exists())
             ArchiveUtil.create(listOf(File(src, "Mapa")), arc, fmt)
             val out = File(tmp.root, "px" + fmt.name)
-            assertThrows(CancellationException::class.java) { ArchiveUtil.extract(arc, out, null, onBytes = { throw CancellationException() }) }
+            assertThrows(CancellationException::class.java) { ArchiveUtil.extract(arc, out, null, progress = { throw CancellationException() }) }
             assertTrue(out.walk().none { it.isFile && it.length() > 0 })
         }
-        assertThrows(CancellationException::class.java) { ArchiveUtil.extract(rar("rar5.rar"), File(tmp.root, "pr"), null, onBytes = { throw CancellationException() }) }
+        assertThrows(CancellationException::class.java) { ArchiveUtil.extract(rar("rar5.rar"), File(tmp.root, "pr"), null, progress = { throw CancellationException() }) }
     }
 
     @Test fun zipSlipIsRejected() {

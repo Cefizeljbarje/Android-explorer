@@ -14,6 +14,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.CircularProgressIndicator
@@ -40,6 +41,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import coil.compose.AsyncImage
 import com.androidexplorer.fs.VFile
+import com.androidexplorer.ui.ConfirmDialog
 import com.androidexplorer.ui.MainViewModel
 import com.androidexplorer.util.formatSize
 import java.io.File
@@ -49,6 +51,7 @@ import java.io.File
 fun ImageViewerScreen(vm: MainViewModel, files: List<VFile>, start: Int) {
     val pager = rememberPagerState(initialPage = start) { files.size }
     var chrome by remember { mutableStateOf(true) }
+    var confirm by remember { mutableStateOf<VFile?>(null) }
     BackHandler { vm.closeOverlay() }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(), beyondViewportPageCount = 1) { page ->
@@ -71,6 +74,7 @@ fun ImageViewerScreen(vm: MainViewModel, files: List<VFile>, start: Int) {
                     actions = {
                         cur?.let { f ->
                             IconButton(onClick = { vm.share(listOf(f)) }) { Icon(Icons.Filled.Share, "Deli") }
+                            if (f.source == "local") IconButton(onClick = { confirm = f }) { Icon(Icons.Filled.Delete, "Izbriši") }
                             IconButton(onClick = { vm.openFile(f, true) }) { Icon(Icons.AutoMirrored.Filled.OpenInNew, "Odpri z") }
                             IconButton(onClick = { vm.showProperties(f) }) { Icon(Icons.Filled.Info, "Lastnosti") }
                         }
@@ -78,6 +82,10 @@ fun ImageViewerScreen(vm: MainViewModel, files: List<VFile>, start: Int) {
                 )
             }
         }
+    }
+    confirm?.let { f ->
+        ConfirmDialog("Izbrišem »${f.name}«?", if (vm.registry.local.goesToTrash(f)) "Premaknjeno bo v koš, od koder lahko obnovite." else "Brisanje je trajno in ga ni mogoče razveljaviti.",
+            onDismiss = { confirm = null }) { confirm = null; vm.delete(listOf(f)); vm.closeOverlay() }
     }
 }
 

@@ -4,6 +4,8 @@ import android.app.Application
 import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
+import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
 import android.os.Environment
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
@@ -13,14 +15,14 @@ import com.androidexplorer.ExplorerApp
 import com.androidexplorer.data.AppSettings
 import com.androidexplorer.data.Bookmark
 import com.androidexplorer.data.ServerConfig
-import com.androidexplorer.data.SortBy
+import com.androidexplorer.data.UpdateMode
 import com.androidexplorer.doc.PdfTools
 import com.androidexplorer.fs.ArchiveFormat
+import com.androidexplorer.fs.ArchiveItem
 import com.androidexplorer.fs.ArchiveLevel
-import com.androidexplorer.fs.ArchivePasswordException
-import com.androidexplorer.fs.ArchiveSource
 import com.androidexplorer.fs.ArchiveUtil
-import com.androidexplorer.fs.AuthRequiredException
+import com.androidexplorer.fs.Category
+import com.androidexplorer.fs.ConflictPolicy
 import com.androidexplorer.fs.Crumb
 import com.androidexplorer.fs.DriveAuth
 import com.androidexplorer.fs.DriveSource
@@ -30,29 +32,30 @@ import com.androidexplorer.fs.LocalSource
 import com.androidexplorer.fs.MimeUtil
 import com.androidexplorer.fs.StorageInfo
 import com.androidexplorer.fs.StorageVolumeInfo
+import com.androidexplorer.fs.TaskManager
 import com.androidexplorer.fs.TrashEntry
+import com.androidexplorer.fs.TypeFilter
 import com.androidexplorer.fs.VFile
 import com.androidexplorer.fs.copyStream
 import com.androidexplorer.fs.totalSize
-import com.androidexplorer.util.DecodedText
-import com.androidexplorer.util.TextCodec
+import com.androidexplorer.util.ApkInfo
+import com.androidexplorer.util.TextDocument
 import com.androidexplorer.util.UpdateInfo
 import com.androidexplorer.util.UpdateManager
+import com.androidexplorer.util.readApkInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
-import java.nio.charset.Charset
 import java.security.MessageDigest
 
 data class Location(val sourceId: String, val path: String)
@@ -60,9 +63,13 @@ data class Location(val sourceId: String, val path: String)
 sealed interface Overlay {
     data class Editor(val file: VFile) : Overlay
     data class Images(val files: List<VFile>, val start: Int) : Overlay
+    /** Predvajalnik; datoteke so vedno lokalne (oddaljene se prej prenesejo). */
+    data class Player(val files: List<File>, val start: Int, val video: Boolean) : Overlay
+    /** [local] je datoteka na napravi ([file] je lahko oddaljena). */
     data class Pdf(val file: VFile, val local: File) : Overlay
     data class Document(val file: VFile, val local: File) : Overlay
-    data class Player(val files: List<VFile>, val local: List<File>, val start: Int) : Overlay
+    data class Archive(val file: File) : Overlay
+    data object Cleaner : Overlay
     data object Trash : Overlay
     data object Storage : Overlay
     data object Settings : Overlay
@@ -84,7 +91,13 @@ data class BrowserState(
     val readOnly: Boolean = false,
     val isRemote: Boolean = false,
     val bookmarked: Boolean = false,
+    /** Vrste datotek, ki so v mapi, in trenutno izbrani filter. */
+    val filters: List<TypeFilter> = emptyList(),
+    val filter: TypeFilter? = null,
 )
+
+/** Prenos, ki čaka na odločitev, kaj storiti z že obstoječimi imeni. */
+data class PendingTransfer(val items: List<VFile>, val dest: Location, val move: Boolean, val conflicts: List<String>)
 
 data class PropInfo(
     val file: VFile,
@@ -93,6 +106,9 @@ data class PropInfo(
     val md5: String? = null,
     val sha256: String? = null,
     val computing: Boolean = false,
+    val apk: ApkInfo? = null,
+    /** Mere slike v slikovnih pikah. */
+    val dimensions: String? = null,
 )
 
 data class DriveState(val connected: Boolean, val email: String?, val quota: StorageInfo? = null)
@@ -112,8 +128,8 @@ sealed interface UiEvent {
     data class OpenFile(val file: File, val mime: String?, val chooser: Boolean = false) : UiEvent
     data class Share(val files: List<File>) : UiEvent
     data class LaunchAuth(val intent: PendingIntent) : UiEvent
-    /** Vprašaj za geslo arhiva; po potrditvi ga odpri ali razširi v [extractTo]. */
-    data class AskPassword(val file: VFile, val wrong: Boolean, val extractTo: String? = null) : UiEvent
+    /** Obvestilo z možnostjo razveljavitve brisanja. */
+    data class Trashed(val entries: List<TrashEntry>) : UiEvent
     data class StartIntent(val intent: Intent) : UiEvent
 }
 
@@ -127,7 +143,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val bookmarks: StateFlow<List<Bookmark>> = ex.bookmarks.items
     private val driveAuth: DriveAuth = registry.driveAuth
 
-    val panes: List<Pane> = List(2) { i -> Pane(i, viewModelScope, registry, settings, ex.bookmarks, ::toast) { arc, e -> send(UiEvent.AskPassword(archiveFile(arc), e.wrong)) } }
+    val panes: List<Pane> = List(2) { i -> Pane(i, viewModelScope, registry, settings, ex.bookmarks, ::toast) }
     private val _active = MutableStateFlow(0)
     val activeIndex: StateFlow<Int> = _active.asStateFlow()
     /** Aktivna plošča (v enojnem pogledu vedno prva). */
@@ -141,10 +157,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _clipboard = MutableStateFlow<Clipboard?>(null)
     val clipboard: StateFlow<Clipboard?> = _clipboard.asStateFlow()
 
-    // Kanal (ne SharedFlow), da se dogodki ne izgubijo, ko zaslon ni viden.
-    private val _events = Channel<UiEvent>(Channel.BUFFERED)
-    val events: Flow<UiEvent> = _events.receiveAsFlow()
-    private fun send(e: UiEvent) { _events.trySend(e) }
+    private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 16)
+    val events: SharedFlow<UiEvent> = _events
 
     private val _busy = MutableStateFlow<String?>(null)
     val busy: StateFlow<String?> = _busy.asStateFlow()
@@ -159,7 +173,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _drive = MutableStateFlow(DriveState(driveAuth.connected, driveAuth.accountEmail))
     val drive: StateFlow<DriveState> = _drive.asStateFlow()
 
-    val updater = UpdateManager(app)
+    val updater: UpdateManager = ex.updater
     private val _update = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val update: StateFlow<UpdateState> = _update.asStateFlow()
     /** Ali naj se pokaže pogovorno okno za posodobitev. */
@@ -170,21 +184,60 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _trash = MutableStateFlow<List<TrashEntry>>(emptyList())
     val trash: StateFlow<List<TrashEntry>> = _trash.asStateFlow()
 
+    private val _recent = MutableStateFlow<List<VFile>>(emptyList())
+    val recent: StateFlow<List<VFile>> = _recent.asStateFlow()
+
+    /** Zasedenost notranje shrambe po vrstah datotek. */
+    private val _usage = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val usage: StateFlow<Map<String, Long>> = _usage.asStateFlow()
+
+    private val _pending = MutableStateFlow<PendingTransfer?>(null)
+    val pendingTransfer: StateFlow<PendingTransfer?> = _pending.asStateFlow()
 
     init {
         viewModelScope.launch { settings.collect { panes.forEach { it.applyFilter() } } }
         viewModelScope.launch {
             tasks.completed.collect { t ->
-                if (t.error != null) toast("Napaka: ${t.error}")
+                when {
+                    // Napaka ostane vidna na kartici opravila, dokler je uporabnik ne zapre.
+                    t.error != null -> {}
+                    t.trashed.isNotEmpty() -> _events.tryEmit(UiEvent.Trashed(t.trashed))
+                    t.cancelled -> toast("Preklicano: ${t.title}")
+                    else -> toast(if (t.skipped > 0) "${t.title}: preskočenih ${t.skipped}" else "Končano: ${t.title}")
+                }
+                if (t.error == null) tasks.dismiss(t.id)
                 panes.forEach { it.refresh(silent = true) }
                 refreshHome()
             }
         }
-        refreshHome()
-        if (settings.value.autoUpdate && updater.shouldAutoCheck()) checkUpdates(manual = false)
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { registry.trash.purge(settings.value.trashDays) }
+            refreshHome()
+        }
+        if (settings.value.updateMode != UpdateMode.OFF && updater.shouldAutoCheck()) checkUpdates(manual = false)
     }
 
-    private fun toast(msg: String) { send(UiEvent.Toast(msg)) }
+    /** Odpre datoteko z domačega zaslona; slike se listajo med nedavnimi. */
+    fun openRecent(f: VFile) {
+        if (MimeUtil.kindOf(f) == FileKind.IMAGE) {
+            val images = _recent.value.filter { MimeUtil.kindOf(it) == FileKind.IMAGE }
+            pushOverlay(Overlay.Images(images, images.indexOfFirst { it.key == f.key }.coerceAtLeast(0)))
+        } else openFile(f)
+    }
+
+    /** Berljiva pot: "Notranja shramba/Projekti" namesto "/storage/emulated/0/Projekti". */
+    fun locationLabel(sourceId: String, path: String): String = when (sourceId) {
+        LocalSource.ID -> {
+            val v = _volumes.value.firstOrNull { path == it.path || path.startsWith(it.path + "/") }
+            if (v == null) path else v.name + path.removePrefix(v.path)
+        }
+        DriveSource.ID -> sourceName(sourceId)
+        else -> sourceName(sourceId) + path
+    }
+
+    fun notify(msg: String) = toast(msg)
+
+    private fun toast(msg: String) { _events.tryEmit(UiEvent.Toast(msg)) }
 
     // ------------------------------------------------------------------ domov
 
@@ -192,6 +245,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             _volumes.value = runCatching { registry.local.volumes() }.getOrDefault(emptyList())
             _trash.value = runCatching { registry.trash.entries() }.getOrDefault(emptyList())
+            _recent.value = runCatching { registry.categories.list(Category.RECENT.key).filterNot { it.hidden }.take(12) }.getOrDefault(emptyList())
+            _usage.value = runCatching { registry.categories.sizeByMediaType() }.getOrDefault(emptyMap())
         }
         if (driveAuth.connected) {
             viewModelScope.launch {
@@ -257,8 +312,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (items.isEmpty()) { toast("Najprej izberite datoteke"); return }
         val dest = otherPane.location ?: run { toast("V drugi plošči izberite ciljno mapo"); return }
         if (otherPane.state.value.readOnly) { toast("V ciljno mapo ni mogoče pisati"); return }
-        tasks.transfer(items, dest.sourceId, dest.path, move)
+        startTransfer(items, dest, move)
         pane.clearSelection()
+    }
+
+    /** Pred prenosom preveri podvojena imena in po potrebi vpraša uporabnika. */
+    private fun startTransfer(items: List<VFile>, dest: Location, move: Boolean) {
+        viewModelScope.launch {
+            val conflicts = try {
+                tasks.conflicts(items, dest.sourceId, dest.path)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                toast("Ciljne mape ni mogoče prebrati: ${e.message}"); return@launch
+            }
+            if (conflicts.isEmpty()) tasks.transfer(items, dest.sourceId, dest.path, move)
+            else _pending.value = PendingTransfer(items, dest, move, conflicts)
+        }
+    }
+
+    /** Odgovor na vprašanje o podvojenih imenih; null prekliče prenos. */
+    fun resolveTransfer(policy: ConflictPolicy?) {
+        val p = _pending.value ?: return
+        _pending.value = null
+        if (policy != null) tasks.transfer(p.items, p.dest.sourceId, p.dest.path, p.move, policy)
     }
 
     /** Druga plošča odpre isto mapo kot aktivna. */
@@ -285,10 +362,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onLongClick(f: VFile, p: Pane = pane) {
         activate(p.index)
-        p.toggleSelect(f)
+        p.selectRange(f)
     }
 
-    fun openFile(f: VFile, forceExternal: Boolean = false, p: Pane = pane) {
+    fun openFile(f: VFile, forceExternal: Boolean = false, p: Pane = pane, internal: Boolean = settings.value.internalViewers) {
         val kind = MimeUtil.kindOf(f)
         if (!forceExternal) {
             when {
@@ -299,156 +376,90 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     return
                 }
                 MimeUtil.isEditableText(f) -> { pushOverlay(Overlay.Editor(f)); return }
-                kind == FileKind.ARCHIVE -> { openArchive(f, p = p); return }
-                settings.value.internalViewers && f.source == LocalSource.ID && (kind == FileKind.VIDEO || kind == FileKind.AUDIO) -> {
-                    // Predvajalni seznam so vse istovrstne datoteke v mapi.
-                    val list = p.state.value.files.filter { it.source == LocalSource.ID && MimeUtil.kindOf(it) == kind }.takeIf { l -> l.any { it.key == f.key } } ?: listOf(f)
-                    pushOverlay(Overlay.Player(list, list.map { File(it.path) }, list.indexOfFirst { it.key == f.key }))
+                kind == FileKind.ARCHIVE && ArchiveUtil.isSupported(f.name) -> {
+                    withLocalCopy(f) { file, _ -> pushOverlay(Overlay.Archive(file)) }; return
+                }
+                !internal -> {}
+                kind == FileKind.PDF -> { withLocalCopy(f) { file, _ -> pushOverlay(Overlay.Pdf(f, file)) }; return }
+                MimeUtil.isOfficePreview(f.name) -> { withLocalCopy(f) { file, _ -> pushOverlay(Overlay.Document(f, file)) }; return }
+                kind == FileKind.VIDEO || kind == FileKind.AUDIO -> {
+                    val siblings = if (f.source != LocalSource.ID) emptyList()
+                        else p.state.value.files.filter { it.source == LocalSource.ID && MimeUtil.kindOf(it) == kind }.map { File(it.path) }
+                    withLocalCopy(f) { file, _ ->
+                        val list = siblings.takeIf { file in it } ?: listOf(file)
+                        pushOverlay(Overlay.Player(list, list.indexOf(file), kind == FileKind.VIDEO))
+                    }
                     return
                 }
             }
         }
-        withLocalCopy(f) { file, mime ->
-            val internal = !forceExternal && settings.value.internalViewers
-            when {
-                internal && kind == FileKind.PDF -> pushOverlay(Overlay.Pdf(f, file))
-                internal && MimeUtil.isOfficePreview(file.name) -> pushOverlay(Overlay.Document(f, file))
-                internal && (kind == FileKind.VIDEO || kind == FileKind.AUDIO) -> pushOverlay(Overlay.Player(listOf(f), listOf(file), 0))
-                else -> send(UiEvent.OpenFile(file, mime, forceExternal))
-            }
-        }
+        withLocalCopy(f) { file, mime -> _events.tryEmit(UiEvent.OpenFile(file, mime, forceExternal)) }
     }
 
-    /** Zažene opravilo z oknom "počakajte", ki ga je mogoče preklicati. */
-    private fun busy(message: String, failure: String, block: suspend () -> Unit) {
-        busyJob?.cancel()
-        busyJob = viewModelScope.launch {
-            _busy.value = message
-            try {
-                block()
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                toast("$failure: ${e.message ?: e.javaClass.simpleName}")
-            } finally {
-                if (busyJob == coroutineContext[Job]) _busy.value = null
-            }
-        }
-    }
-
-    /** Za oddaljene datoteke in datoteke v arhivih najprej pripravi kopijo v predpomnilniku. */
+    /** Za oddaljene datoteke najprej prenese kopijo v predpomnilnik. */
     private fun withLocalCopy(f: VFile, block: (File, String?) -> Unit) {
         if (f.source == LocalSource.ID) { block(File(f.path), f.mime); return }
-        busy("Pripravljam ${f.name} …", "Datoteke ni mogoče odpreti") {
+        busyJob?.cancel()
+        busyJob = viewModelScope.launch {
+            _busy.value = "Prenašam ${f.name} …"
             try {
                 val file = cacheFile(f)
                 block(file, MimeUtil.mimeOf(file.name))
-            } catch (e: ArchivePasswordException) {
-                send(UiEvent.AskPassword(archiveFile(registry.get(f.source) as ArchiveSource), e.wrong))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                toast("Prenos ni uspel: ${e.message}")
+            } finally {
+                _busy.value = null
             }
         }
     }
-
-    // ---------------------------------------------------------------- arhivi
-
-    private fun archiveFile(a: ArchiveSource): VFile = a.origin ?: registry.local.toVFile(a.file)
-
-    /** Odpre arhiv kot mapo. Če je zaščiten, najprej vpraša za geslo. */
-    fun openArchive(f: VFile, password: String? = null, p: Pane = pane) = busy("Odpiram ${f.name} …", "Arhiva ni mogoče odpreti") {
-        try {
-            val file = cacheFile(f)
-            val src = registry.openArchive(file, f, unlock(file, password))
-            p.open(Location(src.id, src.rootPath))
-        } catch (e: ArchivePasswordException) {
-            send(UiEvent.AskPassword(f, e.wrong))
-        }
-    }
-
-    /** Vrne preverjeno geslo (ali null za nezaščiten arhiv). */
-    private suspend fun unlock(file: File, password: String?): String? = withContext(Dispatchers.IO) {
-        val pw = password ?: registry.archivePassword(file)
-        ArchiveUtil.checkPassword(file, pw)
-        pw
-    }
-
-    /** Razširi arhiv v novo mapo; privzeto poleg arhiva. */
-    fun extract(f: VFile, dest: String? = null, password: String? = null) {
-        val target = dest ?: besideOrDownloads(f)
-        busy("Preverjam ${f.name} …", "Arhiva ni mogoče razširiti") {
-            try {
-                val file = cacheFile(f)
-                val pw = unlock(file, password)
-                tasks.extract(registry.local.toVFile(file).copy(name = f.name), target, pw)
-                if (target != f.parent) toast("Razširjam v ${File(target).name}")
-            } catch (e: ArchivePasswordException) {
-                send(UiEvent.AskPassword(f, e.wrong, target))
-            }
-        }
-    }
-
-    fun extractAll(items: List<VFile>) {
-        clearSelection()
-        val (arcs, rest) = items.partition { isArchive(it) }
-        if (rest.isNotEmpty()) toast("Izbrane so tudi datoteke, ki niso arhivi")
-        if (arcs.size == 1) { extract(arcs[0]); return }
-        viewModelScope.launch {
-            for (f in arcs) try {
-                val pw = unlock(File(f.path), null)
-                tasks.extract(f, besideOrDownloads(f), pw)
-            } catch (e: ArchivePasswordException) {
-                toast("${f.name}: zaščiten z geslom, razširite ga posebej")
-            } catch (e: java.io.IOException) {
-                toast("${f.name}: ${e.message}")
-            }
-        }
-    }
-
-    /** Razširi arhiv, ki je trenutno odprt v plošči. */
-    fun extractOpened() {
-        val arc = pane.location?.let { registry.get(it.sourceId) } as? ArchiveSource ?: return
-        val other = otherPane.location?.takeIf { settings.value.dualPane && it.sourceId == LocalSource.ID }?.path
-        extract(archiveFile(arc), other, arc.password)
-    }
-
-    fun isArchive(f: VFile) = MimeUtil.kindOf(f) == FileKind.ARCHIVE
-    fun isArchiveLocation(loc: Location?) = loc != null && ArchiveSource.isArchiveId(loc.sourceId)
-    fun isReadOnly(f: VFile) = runCatching { registry.get(f.source).readOnly }.getOrDefault(false)
-
-    /** Ali je datoteka v pravi mapi uporabnika (ne v predpomnilniku aplikacije). */
-    fun isUserFile(f: VFile) = f.source == LocalSource.ID && !registry.isCached(f.path)
-
-    private fun besideOrDownloads(f: VFile): String =
-        f.parent?.takeIf { isUserFile(f) && File(it).canWrite() }
-            ?: Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).apply { mkdirs() }.absolutePath
-
-    // ------------------------------------------------- datoteke iz drugih aplikacij
 
     /** Odpre datoteko, ki jo je posredovala druga aplikacija ("Odpri z Raziskovalcem"). */
     fun openExternal(uri: Uri, type: String?) {
         uri.path?.takeIf { uri.scheme == "file" }?.let { p ->
             val f = File(p)
-            if (f.canRead()) { openFile(registry.local.toVFile(f)); return }
+            if (f.canRead()) { openFile(registry.local.toVFile(f), internal = true); return }
         }
-        busy("Odpiram datoteko …", "Datoteke ni mogoče odpreti") {
-            val out = withContext(Dispatchers.IO) {
-                val cr = getApplication<Application>().contentResolver
-                var name = runCatching {
-                    cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-                }.getOrNull() ?: uri.lastPathSegment ?: "datoteka"
-                name = name.substringAfterLast('/').replace(Regex("[\\\\:*?\"<>|\\u0000-\\u001f]"), "_").trim('.', ' ').ifEmpty { "datoteka" }
-                val mime = type ?: cr.getType(uri)
-                if (MimeUtil.mimeOf(name) == "application/octet-stream" && mime != null)
-                    MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)?.let { if (!name.endsWith(".$it", true)) name += ".$it" }
-                val root = File(getApplication<Application>().cacheDir, "incoming")
-                root.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 24 * 3600_000L }?.forEach { it.deleteRecursively() }
-                val dir = File(root, java.util.UUID.randomUUID().toString()).apply { mkdirs() }
-                File(dir, name).also { f ->
-                    (cr.openInputStream(uri) ?: throw java.io.IOException("Vsebina ni dosegljiva")).use { i -> FileOutputStream(f).use { o -> copyStream(i, o) { ensureActive() } } }
-                }
+        busyJob?.cancel()
+        busyJob = viewModelScope.launch {
+            _busy.value = "Odpiram datoteko …"
+            try {
+                val file = withContext(Dispatchers.IO) { receive(uri, type) }
+                openFile(registry.local.toVFile(file), internal = true)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                toast("Datoteke ni mogoče odpreti: ${e.message}")
+            } finally {
+                _busy.value = null
             }
-            openFile(registry.local.toVFile(out))
         }
     }
+
+    /** Vsebino druge aplikacije prepiše v predpomnilnik; kopije po enem dnevu pobriše. */
+    private suspend fun receive(uri: Uri, type: String?): File {
+        val cr = getApplication<Application>().contentResolver
+        var name = runCatching {
+            cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        }.getOrNull() ?: uri.lastPathSegment ?: "datoteka"
+        name = name.substringAfterLast('/').replace(Regex("[\\\\:*?\"<>|\\u0000-\\u001f]"), "_").trim('.', ' ').ifEmpty { "datoteka" }
+        val mime = type ?: cr.getType(uri)
+        if (MimeUtil.mimeOf(name) == "application/octet-stream" && mime != null)
+            MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)?.let { if (!name.endsWith(".$it", true)) name += ".$it" }
+        val root = File(getApplication<Application>().cacheDir, "incoming")
+        root.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 24 * 3600_000L }?.forEach { it.deleteRecursively() }
+        val dir = File(root, java.util.UUID.randomUUID().toString()).apply { mkdirs() }
+        val job = kotlin.coroutines.coroutineContext[Job]
+        return File(dir, name).also { f ->
+            (cr.openInputStream(uri) ?: throw java.io.IOException("Vsebina ni dosegljiva")).use { i ->
+                FileOutputStream(f).use { o -> copyStream(i, o) { job?.ensureActive() } }
+            }
+        }
+    }
+
+    /** Ali je datoteka v pravi mapi uporabnika (ne v predpomnilniku aplikacije). */
+    fun isUserFile(f: VFile) = f.source == LocalSource.ID && !f.path.startsWith(getApplication<Application>().cacheDir.path + "/")
 
     fun cancelBusy() { busyJob?.cancel(); _busy.value = null }
 
@@ -456,18 +467,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (f.source == LocalSource.ID) return@withContext File(f.path)
         val src = registry.get(f.source)
         val name = if (src is DriveSource) src.localName(f) else f.name
-        // Ob spremembi arhiva stare kopije njegovih datotek ne veljajo več.
-        val version = (src as? ArchiveSource)?.let { "|${it.file.lastModified()}|${it.file.length()}" }.orEmpty()
-        val dir = File(getApplication<Application>().cacheDir, "remote/" + Integer.toHexString((f.key + version).hashCode()))
+        val dir = File(getApplication<Application>().cacheDir, "remote/" + Integer.toHexString(f.key.hashCode()))
         dir.mkdirs()
         val out = File(dir, name)
         val fresh = out.exists() && out.length() == f.size && out.lastModified() >= f.modified && f.size > 0
         if (!fresh) {
             val tmp = File(dir, "$name.part")
-            try {
-                if (src is ArchiveSource) src.extractTo(f, tmp)
-                else src.openInput(f).use { input -> FileOutputStream(tmp).use { copyStream(input, it) { ensureActive() } } }
-            } catch (e: Throwable) { tmp.delete(); throw e }
+            src.openInput(f).use { input -> FileOutputStream(tmp).use { copyStream(input, it) {} } }
             out.delete(); tmp.renameTo(out)
         }
         out
@@ -478,14 +484,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------- operacije
 
-    fun copySelection(cut: Boolean) = copyItems(selectedFiles(), cut)
-
-    fun copyItems(items: List<VFile>, cut: Boolean) {
+    fun copySelection(cut: Boolean) {
+        val items = selectedFiles()
         if (items.isEmpty()) return
-        _clipboard.value = Clipboard(items, cut)
+        copyItems(items, cut)
         clearSelection()
-        toast(if (cut) "Izrezano: ${items.size}" else "Kopirano: ${items.size}")
     }
+
+    fun copyItems(items: List<VFile>, cut: Boolean) { _clipboard.value = Clipboard(items, cut) }
 
     fun clearClipboard() { _clipboard.value = null }
 
@@ -493,7 +499,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val clip = _clipboard.value ?: return
         val loc = pane.location ?: return
         if (pane.state.value.readOnly) { toast("Tu ni mogoče prilepiti"); return }
-        tasks.transfer(clip.items, loc.sourceId, loc.path, clip.cut)
+        startTransfer(clip.items, loc, clip.cut)
         if (clip.cut) _clipboard.value = null
     }
 
@@ -528,57 +534,95 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun compress(items: List<VFile>, name: String, format: ArchiveFormat, password: String?, level: ArchiveLevel) {
-        val dir = localTarget(items) ?: return
-        tasks.compress(items, dir, if (name.endsWith(format.ext, true)) name else name + format.ext, format, password, level)
+    /** Imena vseh elementov v trenutni mapi (tudi skritih), za preverjanje podvojenih imen. */
+    suspend fun siblingNames(f: VFile): Set<String> = withContext(Dispatchers.IO) {
+        val src = registry.get(f.source)
+        val parent = f.parent ?: return@withContext emptySet()
+        runCatching { src.list(parent).map { it.name }.toSet() }.getOrDefault(emptySet())
+    }
+
+    fun bulkRename(changes: List<Pair<VFile, String>>) {
+        tasks.rename(changes)
         clearSelection()
     }
 
-    /** Mapa za novo datoteko iz izbranih lokalnih datotek. */
-    private fun localTarget(items: List<VFile>): String? {
-        if (items.isEmpty() || items.any { it.source != LocalSource.ID }) { toast("Na voljo je samo za lokalne datoteke"); return null }
-        return pane.location?.takeIf { it.sourceId == LocalSource.ID }?.path ?: besideOrDownloads(items[0])
-    }
-
-    fun pdfMerge(items: List<VFile>, name: String) {
-        val dir = localTarget(items) ?: return
-        tasks.produce("Združevanje PDF", dir, pdfName(name)) { out -> PdfTools.merge(getApplication(), items.map { File(it.path) }, out) { status(it) } }
+    fun compress(
+        items: List<VFile>, name: String, password: String? = null,
+        format: ArchiveFormat = ArchiveFormat.ZIP, level: ArchiveLevel = ArchiveLevel.NORMAL,
+    ) {
+        val loc = pane.location ?: return
+        if (items.any { it.source != LocalSource.ID } || loc.sourceId != LocalSource.ID) {
+            toast("Stiskanje je na voljo za lokalne datoteke"); return
+        }
+        tasks.compress(items, loc.path, if (name.endsWith(format.ext, true)) name.dropLast(format.ext.length) + format.ext else name + format.ext,
+            password?.takeIf { it.isNotEmpty() }, format, level)
         clearSelection()
     }
 
-    fun imagesToPdf(items: List<VFile>, name: String) {
-        val dir = localTarget(items) ?: return
-        tasks.produce("Ustvarjanje PDF", dir, pdfName(name)) { out -> PdfTools.fromImages(getApplication(), items.map { File(it.path) }, out) { status(it) } }
+    // ------------------------------------------------------------------- PDF
+
+    private fun newPdf(items: List<VFile>, title: String, name: String, make: (List<File>, File, (String) -> Unit) -> Unit) {
+        val dir = items.firstOrNull()?.parent ?: return
+        tasks.produce(title, pane.location?.takeIf { it.sourceId == LocalSource.ID }?.path ?: dir, if (name.endsWith(".pdf", true)) name else "$name.pdf") { out ->
+            make(items.map { File(it.path) }, out) { status(it) }
+        }
         clearSelection()
     }
+
+    fun pdfMerge(items: List<VFile>, name: String) = newPdf(items, "Združevanje PDF", name) { f, out, status -> PdfTools.merge(getApplication(), f, out, status) }
+
+    fun imagesToPdf(items: List<VFile>, name: String) = newPdf(items, "Ustvarjanje PDF", name) { f, out, status -> PdfTools.fromImages(getApplication(), f, out, status) }
 
     fun pdfExtract(f: VFile, pages: List<Int>) {
         val name = f.name.substringBeforeLast('.') + " – strani.pdf"
-        tasks.produce("Izvleček strani: ${f.name}", besideOrDownloads(f), name) { out -> PdfTools.extractPages(getApplication(), File(f.path), pages, out) { status(it) } }
+        tasks.produce("Izvleček strani: ${f.name}", f.parent ?: return, name) { out -> PdfTools.extractPages(getApplication(), File(f.path), pages, out) { status(it) } }
         toast("Ustvarjam »$name«")
     }
 
-    private fun pdfName(n: String) = if (n.endsWith(".pdf", true)) n else "$n.pdf"
+    suspend fun archiveEntries(f: File, password: String?): List<ArchiveItem> = withContext(Dispatchers.IO) { ArchiveUtil.entries(f, password) }
 
-    /** Preimenuje več datotek; začasna imena preprečijo trke (npr. 1→2, 2→3). */
-    fun batchRename(items: List<VFile>, names: List<String>) = op("Preimenovano: ${items.size}") {
-        val old = items.map { it.name.lowercase() }.toSet()
-        val todo = items.zip(names).filter { (f, n) -> f.name != n }.map { (f, n) ->
-            val src = registry.get(f.source)
-            val clash = n.lowercase() in old && !n.equals(f.name, true)
-            (if (clash) src.rename(f, "." + java.util.UUID.randomUUID() + ".tmp") else f) to n
+    /** Preveri geslo na vsebini arhiva; sproži ArchivePasswordException, če manjka ali ni pravilno. */
+    suspend fun checkArchivePassword(f: File, password: String?) = withContext(Dispatchers.IO) { ArchiveUtil.checkPassword(f, password) }
+
+    /** Razširi arhiv poleg izvirnika; arhiv iz predpomnilnika (z oddaljenega vira) pa v Prenose. */
+    fun extractArchive(archive: File, password: String?, only: Set<String>? = null, strip: String = "") {
+        val cache = getApplication<Application>().cacheDir.path
+        val dest = if (archive.path.startsWith(cache)) Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) else archive.parentFile
+        tasks.extract(archive, (dest ?: return).path, password, only, strip)
+        toast("Razširjam v ${dest.name}")
+    }
+
+    /** Razširi en vnos arhiva v predpomnilnik in ga odpre. */
+    fun openArchiveItem(archive: File, item: ArchiveItem, password: String?) {
+        busyJob?.cancel()
+        busyJob = viewModelScope.launch {
+            _busy.value = "Odpiram ${item.path.substringAfterLast('/')} …"
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    val job = coroutineContext[Job]!!
+                    val dir = File(getApplication<Application>().cacheDir, "archive").apply { deleteRecursively(); mkdirs() }
+                    ArchiveUtil.extract(archive, dir, password, setOf(item.path), progress = { job.ensureActive() })
+                    File(dir, item.path)
+                }
+                openFile(registry.local.toVFile(file))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                toast("Datoteke ni mogoče odpreti: ${e.message}")
+            } finally {
+                _busy.value = null
+            }
         }
-        for ((f, n) in todo) registry.get(f.source).rename(f, n)
     }
 
     fun share(items: List<VFile>) {
         if (items.isEmpty() || items.any { it.isDirectory }) { toast("Deliti je mogoče samo datoteke"); return }
         if (items.all { it.source == LocalSource.ID }) {
-            send(UiEvent.Share(items.map { File(it.path) }))
+            _events.tryEmit(UiEvent.Share(items.map { File(it.path) }))
         } else {
             busyJob = viewModelScope.launch {
                 _busy.value = "Pripravljam datoteke …"
-                try { send(UiEvent.Share(items.map { cacheFile(it) })) }
+                try { _events.tryEmit(UiEvent.Share(items.map { cacheFile(it) })) }
                 catch (e: Throwable) { toast("Napaka: ${e.message}") }
                 finally { _busy.value = null }
             }
@@ -589,9 +633,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Prenos izbranih (oddaljenih) datotek v mapo Prenosi. */
     fun downloadToLocal(items: List<VFile>) {
         val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        tasks.transfer(items, LocalSource.ID, dir.absolutePath, move = false)
+        startTransfer(items, Location(LocalSource.ID, dir.absolutePath), move = false)
         clearSelection()
-        toast("Prenos v ${dir.name} se je začel")
     }
 
     /** Nalaganje datotek, izbranih v sistemskem izbirniku, v trenutno mapo. */
@@ -607,12 +650,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 } ?: ("datoteka" to 0L)
             }
             totals(meta.sumOf { it.second }, uris.size)
-            val taken = dst.list(loc.path).map { it.name }.toMutableSet()
+            val taken = dst.list(loc.path).mapTo(HashSet()) { it.name.lowercase() }
             uris.forEachIndexed { i, u ->
-                status(meta[i].first)
-                // Obstoječih datotek z istim imenom ne prepišemo.
-                val name = tasks.uniqueName(meta[i].first, taken).also { taken += it }
-                cr.openInputStream(u)?.use { input -> dst.upload(loc.path, name, input, meta[i].second) { addBytes(it) } }
+                val name = TaskManager.uniqueName(meta[i].first, false) { it.lowercase() in taken }
+                taken += name.lowercase()
+                status(name)
+                val stream = cr.openInputStream(u) ?: throw java.io.IOException("Datoteke $name ni mogoče prebrati")
+                stream.use { input -> dst.upload(loc.path, name, input, meta[i].second) { addBytes(it) } }
                 fileDone()
             }
         }
@@ -650,6 +694,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun showProperties(f: VFile) {
         _props.value = PropInfo(f, size = if (f.isDirectory) null else f.size)
+        if (!f.isDirectory && f.source == LocalSource.ID) viewModelScope.launch(Dispatchers.IO) {
+            val apk = if (f.extension == "apk") readApkInfo(getApplication(), f.path) else null
+            val dim = if (MimeUtil.kindOf(f) == FileKind.IMAGE) BitmapFactory.Options().apply { inJustDecodeBounds = true }.let { o ->
+                BitmapFactory.decodeFile(f.path, o)
+                if (o.outWidth > 0) "${o.outWidth} × ${o.outHeight}" else null
+            } else null
+            _props.update { if (it?.file?.key == f.key) it.copy(apk = apk, dimensions = dim) else it }
+        }
         if (f.isDirectory && f.source == LocalSource.ID) {
             viewModelScope.launch(Dispatchers.IO) {
                 _props.update { it?.copy(computing = true) }
@@ -687,31 +739,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // --------------------------------------------------------------- urejevalnik
 
-    suspend fun loadText(f: VFile): DecodedText = withContext(Dispatchers.IO) {
-        TextCodec.decode(registry.get(f.source).openInput(f).use { it.readBytes() })
+    suspend fun loadText(f: VFile): TextDocument = withContext(Dispatchers.IO) {
+        TextDocument.decode(registry.get(f.source).openInput(f).use { it.readBytes() })
     }
 
-    /** Shrani v izvirnem kodiranju; vrne uporabljeno kodiranje ali null ob napaki. */
-    suspend fun saveText(f: VFile, text: String, original: DecodedText): Charset? = withContext(Dispatchers.IO) {
+    fun setUnsaved(v: Boolean) { ex.unsavedChanges = v }
+
+    suspend fun saveText(f: VFile, text: String, doc: TextDocument): Boolean = withContext(Dispatchers.IO) {
         try {
-            val (bytes, cs) = TextCodec.encode(text, original.charset, original.bom)
+            val bytes = doc.encode(text)
             registry.get(f.source).overwrite(f, bytes.inputStream(), bytes.size.toLong())
-            withContext(Dispatchers.Main) {
-                toast(if (cs == original.charset) "Shranjeno" else "Shranjeno v UTF-8 (izvirno kodiranje ne pozna vseh znakov)")
-                panes.forEach { it.refresh(silent = true) }
-            }
-            cs
+            withContext(Dispatchers.Main) { toast("Shranjeno"); panes.forEach { it.refresh(silent = true) } }
+            true
         } catch (e: Throwable) {
             withContext(Dispatchers.Main) { toast("Shranjevanje ni uspelo: ${e.message}") }
-            null
+            false
         }
     }
 
     // ------------------------------------------------------------------- koš
 
-    fun restore(e: TrashEntry) = viewModelScope.launch(Dispatchers.IO) {
-        if (!registry.trash.restore(e)) toast("Obnova ni uspela")
+    fun restore(entries: List<TrashEntry>) = viewModelScope.launch(Dispatchers.IO) {
+        val failed = entries.count { !registry.trash.restore(it) }
+        toast(if (failed > 0) "Obnova ni uspela: $failed" else if (entries.size == 1) "Obnovljeno: ${entries[0].name}" else "Obnovljenih: ${entries.size}")
         _trash.value = registry.trash.entries()
+        panes.forEach { it.refresh(silent = true) }
     }
 
     fun deleteForever(e: TrashEntry) = viewModelScope.launch(Dispatchers.IO) {
@@ -756,10 +808,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 when (val r = driveAuth.authorize()) {
                     is DriveAuth.Result.Ok -> { toast("Google Drive povezan"); refreshHome(); panes.forEach { if (it.state.value.authRequired) it.refresh() } }
-                    is DriveAuth.Result.NeedsResolution -> send(UiEvent.LaunchAuth(r.intent))
+                    is DriveAuth.Result.NeedsResolution -> _events.tryEmit(UiEvent.LaunchAuth(r.intent))
                 }
             } catch (e: Throwable) {
-                toast("Povezava z Google Drive ni uspela: ${e.message}")
+                toast(driveError(e))
             }
         }
     }
@@ -771,9 +823,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             refreshHome()
             panes.forEach { if (it.state.value.authRequired) it.refresh() }
         } catch (e: Throwable) {
-            toast("Prijava preklicana ali neuspešna: ${e.message}")
+            toast(driveError(e))
         }
     }
+
+    /** Koda 10 (DEVELOPER_ERROR) pomeni, da aplikacija še ni prijavljena v Google Cloud. */
+    private fun driveError(e: Throwable): String =
+        if ((e as? com.google.android.gms.common.api.ApiException)?.statusCode == 10)
+            "Google te aplikacije še ne pozna. V Google Cloud je treba enkrat ustvariti odjemalca OAuth (navodila so v README)."
+        else "Povezava z Google Drive ni uspela: ${e.message}"
 
     fun disconnectDrive() {
         driveAuth.disconnect()
@@ -790,11 +848,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val info = updater.check()
                 when {
                     info == null -> UpdateState.UpToDate
+                    // V samodejnem načinu novo različico prenesemo brez vprašanja in ponudimo namestitev.
+                    !manual && settings.value.updateMode == UpdateMode.AUTO && info.versionCode != updater.skippedVersion && canDownloadQuietly() -> {
+                        val file = updater.download(info) { p -> _update.value = UpdateState.Downloading(info, p) }
+                        UpdateState.Ready(info, file)
+                    }
                     else -> {
                         if (manual || info.versionCode != updater.skippedVersion) _updateDialog.value = true
                         UpdateState.Available(info)
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _update.value = UpdateState.Idle
+                throw e
             } catch (e: Throwable) {
                 UpdateState.Error(e.message ?: "Napaka pri preverjanju")
             }
@@ -829,17 +895,46 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val u = _update.value as? UpdateState.Ready ?: return
         if (!updater.canInstall()) {
             toast("Dovolite nameščanje aplikacij za Raziskovalec in se vrnite")
-            send(UiEvent.StartIntent(updater.installPermissionIntent()))
+            _events.tryEmit(UiEvent.StartIntent(updater.installPermissionIntent()))
             return
         }
-        runCatching { updater.install(u.file) }.onFailure { toast("Namestitve ni mogoče začeti: ${it.message}") }
+        if (tasks.busy) { toast("Počakajte, da se opravila končajo; namestitev zapre aplikacijo"); return }
+        if (ex.unsavedChanges) { toast("Najprej shranite spremembe v urejevalniku"); return }
+        viewModelScope.launch {
+            runCatching { updater.install(u.file) }.onFailure { toast("Namestitve ni mogoče začeti: ${it.message}") }
+        }
+    }
+
+    /** Ali samodejni namestitvi manjka dovoljenje sistema. */
+    fun needsInstallPermission(): Boolean = !updater.canInstall()
+
+    fun requestInstallPermission() { _events.tryEmit(UiEvent.StartIntent(updater.installPermissionIntent())) }
+
+    private fun canDownloadQuietly(): Boolean {
+        val cm = getApplication<Application>().getSystemService(ConnectivityManager::class.java)
+        return !settings.value.updateWifiOnly || !cm.isActiveNetworkMetered
     }
 
     fun showUpdateDialog() { _updateDialog.value = true }
 
+    /** Klic iz obvestila: pokaže pripravljeno posodobitev ali jo najprej poišče. */
+    fun openUpdateFromNotification() {
+        when (_update.value) {
+            is UpdateState.Available, is UpdateState.Ready, is UpdateState.Downloading -> showUpdateDialog()
+            else -> checkUpdates(manual = true)
+        }
+    }
+
     fun dismissUpdate(skip: Boolean) {
         if (_update.value is UpdateState.Downloading) { updateJob?.cancel() }
-        if (skip) (_update.value as? UpdateState.Available)?.let { updater.skippedVersion = it.info.versionCode }
+        if (skip) {
+            when (val u = _update.value) {
+                is UpdateState.Available -> updater.skippedVersion = u.info.versionCode
+                is UpdateState.Ready -> updater.skippedVersion = u.info.versionCode
+                else -> {}
+            }
+            _update.value = UpdateState.Idle
+        }
         _updateDialog.value = false
     }
 

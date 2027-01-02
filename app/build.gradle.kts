@@ -17,7 +17,7 @@ android {
         // Številko različice nastavi CI (-PversionCode=N), lokalno je 1.
         val ciVersion = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
         versionCode = ciVersion
-        versionName = "1.0.$ciVersion"
+        versionName = "2.1.$ciVersion"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Repozitorij, iz katerega aplikacija prenaša posodobitve (GitHub Releases).
         buildConfigField("String", "UPDATE_REPO", "\"Cefizeljbarje/Android-explorer\"")
@@ -79,11 +79,14 @@ android {
     }
     testOptions {
         unitTests.isIncludeAndroidResources = true
-        unitTests.all { it.systemProperty("roborazzi.test.record", "true") }
+        unitTests.all {
+            it.systemProperty("roborazzi.test.record", "true")
+            it.maxParallelForks = 2
+        }
     }
     packaging {
         resources {
-            excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "META-INF/DEPENDENCIES", "META-INF/versions/9/OSGI-INF/MANIFEST.MF")
+            excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "META-INF/DEPENDENCIES", "META-INF/versions/9/OSGI-INF/MANIFEST.MF", "META-INF/{LICENSE,NOTICE}*")
         }
     }
 }
@@ -109,9 +112,9 @@ dependencies {
 
     // Slike / video sličice
     implementation("io.coil-kt:coil-compose:2.7.0")
-    implementation("io.coil-kt:coil-video:2.7.0")
     implementation("io.coil-kt:coil-gif:2.7.0")
     implementation("io.coil-kt:coil-svg:2.7.0")
+    implementation("io.coil-kt:coil-video:2.7.0")
 
     // Oblak in strežniki
     implementation("com.google.android.gms:play-services-auth:21.3.0")
@@ -119,18 +122,24 @@ dependencies {
     implementation("commons-net:commons-net:3.11.1")
     implementation("com.github.mwiede:jsch:0.2.23")
 
-    // Arhivi: ZIP (tudi AES), RAR do različice 7, 7Z / TAR / GZ / BZ2, XZ
+    // Arhivi: ZIP in 7z (tudi z geslom), tar, gz, bz2, xz
     implementation("net.lingala.zip4j:zip4j:2.11.6")
-    implementation("com.github.junrar:junrar:8.1.2")
     implementation("org.apache.commons:commons-compress:1.28.0")
+    // RAR do različice 7 (samo branje)
+    implementation("com.github.junrar:junrar:8.1.2")
     implementation("org.tukaani:xz:1.10")
 
     // PDF: iskanje po besedilu, gesla, združevanje (izris opravi sistemski PdfRenderer)
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
 
-    // Vgrajen predvajalnik videa in glasbe
+    // Vgrajeni predvajalnik in posodobitve v ozadju
     implementation("androidx.media3:media3-exoplayer:1.6.1")
     implementation("androidx.media3:media3-ui:1.6.1")
+    implementation("androidx.work:work-runtime-ktx:2.10.5")
+
+    androidTestImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 
     // Testi: izris zaslonov na JVM (Robolectric + Roborazzi)
     testImplementation("junit:junit:4.13.2")
@@ -141,7 +150,4 @@ dependencies {
     testImplementation(composeBom)
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
-    androidTestImplementation("junit:junit:4.13.2")
-    androidTestImplementation("androidx.test:runner:1.6.2")
-    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }

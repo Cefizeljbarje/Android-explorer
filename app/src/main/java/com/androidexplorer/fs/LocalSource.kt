@@ -10,6 +10,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.nio.file.Files
 
 data class StorageVolumeInfo(val name: String, val path: String, val total: Long, val free: Long, val removable: Boolean)
 
@@ -65,10 +66,20 @@ class LocalSource(
         toVFile(f)
     }
 
-    override suspend fun delete(file: VFile) = withContext(Dispatchers.IO) {
+    override suspend fun delete(file: VFile) { deleteOrTrash(file) }
+
+    /** Ali bi brisanje datoteko premaknilo v koš (koš obstaja samo na notranji shrambi). */
+    fun goesToTrash(file: VFile) = useTrash() && trash.canTrash(File(file.path))
+
+    /**
+     * Izbriše datoteko in vrne vnos v košu ali null, če je bila izbrisana trajno.
+     * Če premik v koš ne uspe, datoteke namesto tega ne izbriše trajno.
+     */
+    suspend fun deleteOrTrash(file: VFile): TrashEntry? = withContext(Dispatchers.IO) {
         val f = File(file.path)
-        if (useTrash() && !trash.isInTrash(f) && trash.moveToTrash(f)) return@withContext
+        if (goesToTrash(file)) return@withContext trash.moveToTrash(f) ?: throw IOException("Premik v koš ni uspel: ${f.name}")
         if (!f.deleteRecursively()) throw IOException("Brisanje ni uspelo: ${f.name}")
+        null
     }
 
     suspend fun deletePermanently(file: VFile) = withContext(Dispatchers.IO) {
@@ -78,8 +89,8 @@ class LocalSource(
     override suspend fun rename(file: VFile, newName: String): VFile = withContext(Dispatchers.IO) {
         val f = File(file.path)
         val dest = File(f.parentFile, newName)
-        // Sprememba velikih/malih črk: na pomnilniku Android je cilj ista datoteka.
-        if (dest.exists() && !f.name.equals(newName, ignoreCase = true)) throw IOException("Ime že obstaja")
+        // Lokalna shramba ne loči velikosti črk, zato je "foto.jpg" → "Foto.jpg" ista datoteka.
+        if (dest.exists() && !Files.isSameFile(f.toPath(), dest.toPath())) throw IOException("Ime že obstaja: $newName")
         if (!f.renameTo(dest)) throw IOException("Preimenovanje ni uspelo")
         toVFile(dest)
     }
@@ -90,24 +101,23 @@ class LocalSource(
 
     override suspend fun upload(parent: String, name: String, input: InputStream, size: Long, progress: (Long) -> Unit): VFile =
         withContext(Dispatchers.IO) {
-            val f = File(parent, name)
-            val stream = FileOutputStream(f)
-            var ok = false
-            try {
-                stream.use { out -> copyStream(input, out, progress) }
-                ok = true
-            } finally {
-                // Nedokončane kopije po napaki ali preklicu ne pustimo.
-                if (!ok) f.delete()
-            }
-            toVFile(f)
+            write(File(parent, name), input, progress)
         }
 
-    override suspend fun overwrite(file: VFile, input: InputStream, size: Long): VFile = withContext(Dispatchers.IO) {
-        val f = File(file.path)
-        FileOutputStream(f).use { out -> copyStream(input, out) {} }
-        toVFile(f)
+    /** Piše v začasno datoteko in jo na koncu preimenuje, da ob napaki ne ostane okrnjena vsebina. */
+    private fun write(f: File, input: InputStream, progress: (Long) -> Unit): VFile {
+        val tmp = File(f.parentFile, ".${f.name.take(200)}.part")
+        try {
+            FileOutputStream(tmp).use { out -> copyStream(input, out, progress) }
+            if (!tmp.renameTo(f)) throw IOException("Datoteke ni mogoče shraniti: ${f.name}")
+        } finally {
+            tmp.delete()
+        }
+        return toVFile(f)
     }
+
+    override suspend fun overwrite(file: VFile, input: InputStream, size: Long, progress: (Long) -> Unit): VFile =
+        withContext(Dispatchers.IO) { write(File(file.path), input, progress) }
 
     override suspend fun move(file: VFile, destParent: String): VFile? = withContext(Dispatchers.IO) {
         val src = File(file.path)

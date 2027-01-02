@@ -33,18 +33,3 @@ class PdfThumbFetcher(private val file: File, private val options: Options) : Fe
             if (data.extension.equals("pdf", true)) PdfThumbFetcher(data, options) else null
     }
 }
-
-/** Ikona aplikacije iz datoteke APK. */
-class ApkIconFetcher(private val file: File, private val options: Options) : Fetcher {
-    override suspend fun fetch(): FetchResult? {
-        val pm = options.context.packageManager
-        val info = pm.getPackageArchiveInfo(file.path, 0)?.applicationInfo ?: return null
-        info.sourceDir = file.path
-        info.publicSourceDir = file.path
-        return DrawableResult(info.loadIcon(pm), false, DataSource.DISK)
-    }
-    class Factory : Fetcher.Factory<File> {
-        override fun create(data: File, options: Options, imageLoader: ImageLoader): Fetcher? =
-            if (data.extension.equals("apk", true)) ApkIconFetcher(data, options) else null
-    }
-}

@@ -26,9 +26,6 @@ object FileOpener {
         } catch (e: ActivityNotFoundException) {
             if (mime != "*/*") open(context, file, "*/*", true)
             else Toast.makeText(context, "Ni aplikacije za odpiranje te datoteke", Toast.LENGTH_SHORT).show()
-        } catch (e: RuntimeException) {
-            // Npr. ciljna aplikacija zavrne dostop.
-            Toast.makeText(context, "Datoteke ni mogoče odpreti: ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
 
