@@ -357,7 +357,7 @@ private fun PdfViewer(vm: MainViewModel, file: VFile, local: File, doc: PdfDoc) 
                                 MenuItem("Besedilo strani", Icons.AutoMirrored.Filled.TextSnippet) { menu = false; textPage = view.current() }
                                 if (vm.isUserFile(file))
                                     MenuItem("Izvleci strani …", Icons.Filled.ContentCut) { menu = false; extract = true }
-                                MenuItem("Natisni", Icons.Filled.Print) { menu = false; printPdf(ctx, file.name, local, doc.pages.size) }
+                                if (!doc.locked) MenuItem("Natisni", Icons.Filled.Print) { menu = false; printPdf(ctx, file.name, local, doc.pages.size) }
                                 MenuItem("Deli", Icons.Filled.Share) { menu = false; vm.share(listOf(file)) }
                                 MenuItem("Odpri z …", Icons.AutoMirrored.Filled.OpenInNew) { menu = false; vm.openFile(file, true) }
                                 MenuItem("Lastnosti", Icons.Filled.Info) { menu = false; vm.showProperties(file) }

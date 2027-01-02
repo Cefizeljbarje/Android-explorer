@@ -42,6 +42,9 @@ class PdfDoc private constructor(
     private val renderer: PdfRenderer,
     val pages: List<PdfPageSize>,
 ) {
+    /** Sistemsko tiskanje zaklenjenih dokumentov ne podpira. */
+    val locked get() = password != null
+
     private val mutex = Mutex()
     private val textMutex = Mutex()
     private var closed = false
